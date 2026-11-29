@@ -10,6 +10,8 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
   <!-- PeerJS (テレビ画面とスマホリモコンのリアルタイムP2P通信用) -->
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- MQTT over WebSocket（P2Pで直接つながらない時の中継経路） -->
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
   <!-- QRコード生成（テレビ画面に接続用QRを表示） -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <!-- Google Fonts -->
@@ -808,28 +810,146 @@
     };
 
     // ==================== 2.5 テレビ画面 ⇔ スマホリモコン通信 (PeerJS / WebRTC) ====================
+    // ---------------------------------------------------------------
+    // 中継接続（MQTT over WebSocket）
+    // PeerJS組み込みのTURN中継サーバーは現在名前解決できず、スマホとテレビが
+    // 直接つながれない環境（モバイル回線・端末間通信を遮断するWi-Fiなど）では
+    // P2P接続がタイムアウトする。その場合はこの中継経路で通信する。
+    // PeerJS の DataConnection と同じ使い方（on/send/close/open）にしてある。
+    // ---------------------------------------------------------------
+    const RELAY_URL = 'wss://broker.emqx.io:8084/mqtt';
+    const RELAY_PREFIX = 'motion-arcade-v1/';
+
+    class RelayConn {
+      constructor(client, myId, pubTopic) {
+        this.client = client;
+        this.myId = myId;
+        this.pubTopic = pubTopic;
+        this.open = false;
+        this.isRelay = true;
+        this.handlers = {};
+        this.lastSeen = performance.now();
+        this.pingTimer = null;
+      }
+      on(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); return this; }
+      emit(ev, arg) { (this.handlers[ev] || []).forEach((fn) => { try { fn(arg); } catch (e) { console.error(e); } }); }
+      raw(msg) {
+        try { this.client.publish(this.pubTopic, JSON.stringify({ ...msg, from: this.myId })); } catch (e) {}
+      }
+      markOpen() {
+        if (this.open) return;
+        this.open = true;
+        this.lastSeen = performance.now();
+        // 生存確認：2秒ごとにping、7秒間なにも届かなければ切断扱い
+        this.pingTimer = setInterval(() => {
+          this.raw({ t: 'ping' });
+          if (performance.now() - this.lastSeen > 7000) this.close();
+        }, 2000);
+        this.emit('open');
+      }
+      receive(msg) {
+        this.lastSeen = performance.now();
+        if (msg.t === 'd') this.emit('data', msg.d);
+        else if (msg.t === 'bye') this.close(true);
+      }
+      send(data) { if (this.open) this.raw({ t: 'd', d: data }); }
+      close(remote = false) {
+        clearInterval(this.pingTimer);
+        if (!remote && this.open) this.raw({ t: 'bye' });
+        const wasOpen = this.open;
+        this.open = false;
+        if (this.closed) return;
+        this.closed = true;
+        if (wasOpen) this.emit('close');
+      }
+    }
+
+    function connectRelayClient() {
+      if (typeof mqtt === 'undefined') return null;
+      try {
+        return mqtt.connect(RELAY_URL, {
+          clientId: 'ma_' + Math.random().toString(36).slice(2, 12),
+          connectTimeout: 8000,
+          reconnectPeriod: 2000,
+          clean: true
+        });
+      } catch (e) {
+        return null;
+      }
+    }
+
     const Remote = {
       role: 'none', // 'none' | 'host' | 'controller'
       peer: null,
       conn: null,
       roomCode: '',
       sendInterval: null,
+      relay: null,      // MQTTクライアント
+      relayTopic: null, // テレビ側で購読中のトピック
       PEER_PREFIX: 'motion-arcade-tv-',
 
       // 【テレビ画面側】4桁コードを生成してスマホからの接続を待機
       startTvHost() {
-        if (typeof Peer === 'undefined') {
+        if (typeof Peer === 'undefined' && typeof mqtt === 'undefined') {
           showToast('通信ライブラリの読み込みに失敗しました。ネットワークをご確認ください。');
           return;
         }
         this.cleanup();
         this.role = 'host';
         this.hostAttempts = 0;
+        this.startHostRelay();
         this.createHostPeer();
+      },
+
+      // 中継経路でのスマホ接続受付
+      startHostRelay() {
+        const client = connectRelayClient();
+        if (!client) return;
+        this.relay = client;
+        client.on('connect', () => this.subscribeHostRelay());
+        client.on('message', (topic, payload) => {
+          if (topic !== this.relayTopic) return;
+          let msg;
+          try { msg = JSON.parse(payload.toString()); } catch (e) { return; }
+          if (!msg || typeof msg.from !== 'string') return;
+          const cur = this.conn;
+          if (msg.t === 'hello') {
+            // 新しいリモコンからの接続要求
+            if (cur && cur.isRelay && cur.remoteId === msg.from && cur.open) {
+              cur.raw({ t: 'welcome' });
+              return;
+            }
+            const conn = new RelayConn(client, 'tv', `${RELAY_PREFIX}${this.roomCode}/c/${msg.from}`);
+            conn.remoteId = msg.from;
+            this.setupHostConnection(conn);
+            conn.raw({ t: 'welcome' });
+            conn.markOpen();
+          } else if (cur && cur.isRelay && cur.remoteId === msg.from) {
+            cur.receive(msg);
+          }
+        });
+      },
+
+      subscribeHostRelay() {
+        if (!this.relay || !this.roomCode) return;
+        const topic = `${RELAY_PREFIX}${this.roomCode}/tv`;
+        if (this.relayTopic && this.relayTopic !== topic) {
+          try { this.relay.unsubscribe(this.relayTopic); } catch (e) {}
+        }
+        this.relayTopic = topic;
+        this.relay.subscribe(topic, { qos: 0 });
       },
 
       createHostPeer() {
         this.roomCode = String(Math.floor(1000 + Math.random() * 9000));
+        if (this.relay && this.relay.connected) this.subscribeHostRelay();
+        if (typeof Peer === 'undefined') {
+          document.getElementById('tvHostStatusPanel').classList.remove('hidden');
+          document.getElementById('tvRoomCode').textContent = this.roomCode;
+          document.getElementById('tvHostStatusText').textContent = 'スマホからの接続を待機中...（中継モード）';
+          this.renderQr(this.roomCode);
+          return;
+        }
 
         const panel = document.getElementById('tvHostStatusPanel');
         const codeEl = document.getElementById('tvRoomCode');
@@ -852,9 +972,8 @@
         });
 
         peer.on('connection', (connection) => {
-          if (this.conn) this.conn.close();
-          this.conn = connection;
-          this.setupHostConnection();
+          // 実際につながった時点で既存の接続と入れ替える（setupHostConnection内）
+          this.setupHostConnection(connection);
         });
 
         // シグナリングサーバーから切れても、既存のP2P接続は維持しつつ再登録する
@@ -871,6 +990,12 @@
             this.hostAttempts++;
             peer.destroy();
             this.createHostPeer();
+            return;
+          }
+          if (this.relay && this.relay.connected) {
+            // P2P用サーバーが使えなくても中継経路で待機を続ける
+            statusEl.textContent = 'スマホからの接続を待機中...（中継モード）';
+            this.renderQr(this.roomCode);
             return;
           }
           if (err && (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error')) {
@@ -898,12 +1023,17 @@
         box.classList.remove('hidden');
       },
 
-      setupHostConnection() {
+      setupHostConnection(conn) {
         const statusEl = document.getElementById('tvHostStatusText');
         const dotEl = document.getElementById('tvHostDot');
 
-        this.conn.on('open', () => {
-          statusEl.textContent = '📱 スマホリモコン接続完了！スマホで操作できます';
+        conn.on('open', () => {
+          if (this.role !== 'host') { conn.close(); return; }
+          const old = this.conn;
+          this.conn = conn;
+          if (old && old !== conn) { try { old.close(); } catch (e) {} }
+          const via = conn.isRelay ? '（中継経由）' : '';
+          statusEl.textContent = `📱 スマホリモコン接続完了！スマホで操作できます${via}`;
           dotEl.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400';
           Input.gyroEnabled = true; // リモコンからの入力を優先するためPCマウス上書きを抑制
           Input.updateSensorUI(true);
@@ -911,7 +1041,8 @@
           this.broadcastState();
         });
 
-        this.conn.on('data', (data) => {
+        conn.on('data', (data) => {
+          if (this.conn !== conn) return;
           if (!data || typeof data !== 'object') return;
           if (data.type === 'motion') {
             const clamp = (v) => (Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0);
@@ -932,7 +1063,8 @@
           }
         });
 
-        this.conn.on('close', () => {
+        conn.on('close', () => {
+          if (this.conn !== conn || this.role !== 'host') return;
           statusEl.textContent = 'リモコンが切断されました。再接続を待機中...';
           dotEl.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping';
           Input.gyroEnabled = Input.hasSensorData;
@@ -952,7 +1084,7 @@
 
       // 【スマホ側】センサー許可を取得しつつテレビに接続
       async connectAsController() {
-        if (typeof Peer === 'undefined') {
+        if (typeof Peer === 'undefined' && typeof mqtt === 'undefined') {
           const errEl = document.getElementById('ctrlErrorMsg');
           errEl.textContent = '通信ライブラリの読み込みに失敗しました。';
           errEl.classList.remove('hidden');
@@ -982,15 +1114,25 @@
         btn.disabled = true;
         btn.classList.add('opacity-60');
 
-        const peer = new Peer();
-        this.peer = peer;
+        const attempt = {}; // この接続試行に固有のオブジェクト（古い試行のコールバックを無視するため）
+        this.attempt = attempt;
+        let tvNotFound = false;
+        let p2pConn = null;
+
         const failTimer = setTimeout(() => {
-          if (this.peer === peer && !(this.conn && this.conn.open)) {
-            fail('接続がタイムアウトしました。テレビ側が待機中か、コードが正しいか確認してください。');
+          if (this.attempt === attempt && !(this.conn && this.conn.open)) {
+            fail(tvNotFound
+              ? 'テレビ画面が見つかりません。4桁コードと、テレビ側が待機中かを確認してください。'
+              : '接続がタイムアウトしました。テレビ側が待機中か、コードが正しいか確認してください。');
           }
-        }, 15000);
+        }, 20000);
         const fail = (msg) => {
+          if (this.attempt !== attempt) return;
           clearTimeout(failTimer);
+          clearTimeout(relayTimer);
+          this.attempt = null;
+          if (p2pConn) { try { p2pConn.close(); } catch (e) {} }
+          if (this.relay) { try { this.relay.end(true); } catch (e) {} this.relay = null; }
           errEl.textContent = msg;
           errEl.classList.remove('hidden');
           this.updateCtrlStatus('接続エラー', 'bg-rose-500');
@@ -998,11 +1140,57 @@
           btn.classList.remove('opacity-60');
         };
         this.failConnect = fail;
-        this.clearFailTimer = () => clearTimeout(failTimer);
+        this.clearFailTimer = () => { clearTimeout(failTimer); clearTimeout(relayTimer); };
+
+        // ---- 経路2: 中継（P2Pが5秒以内につながらなければ切り替え） ----
+        let relayStarted = false;
+        const startRelay = () => {
+          if (relayStarted || this.attempt !== attempt || (this.conn && this.conn.open)) return;
+          relayStarted = true;
+          // P2Pは打ち切る（後からつながってテレビ側で接続が入れ替わるのを防ぐ）
+          if (p2pConn) { try { p2pConn.close(); } catch (e) {} p2pConn = null; }
+          const client = connectRelayClient();
+          if (!client) {
+            fail('中継サーバー用ライブラリの読み込みに失敗しました。ページを再読み込みしてください。');
+            return;
+          }
+          this.relay = client;
+          this.updateCtrlStatus('中継サーバー経由で接続中...', 'bg-amber-400 animate-ping');
+          const myId = Math.random().toString(36).slice(2, 10);
+          const myTopic = `${RELAY_PREFIX}${code}/c/${myId}`;
+          const conn = new RelayConn(client, myId, `${RELAY_PREFIX}${code}/tv`);
+          this.setupControllerConnection(conn);
+          let helloTimer = null;
+          client.on('connect', () => {
+            client.subscribe(myTopic, { qos: 0 }, () => {
+              conn.raw({ t: 'hello' });
+              clearInterval(helloTimer);
+              helloTimer = setInterval(() => { if (!conn.open) conn.raw({ t: 'hello' }); else clearInterval(helloTimer); }, 1500);
+            });
+          });
+          client.on('message', (topic, payload) => {
+            if (topic !== myTopic) return;
+            let msg;
+            try { msg = JSON.parse(payload.toString()); } catch (e) { return; }
+            if (!msg) return;
+            if (msg.t === 'welcome') { clearInterval(helloTimer); conn.markOpen(); }
+            else conn.receive(msg);
+          });
+        };
+        const relayTimer = setTimeout(startRelay, 5000);
+
+        // ---- 経路1: P2P（同じWi-Fiなら最速・低遅延） ----
+        if (typeof Peer === 'undefined') {
+          startRelay();
+          return;
+        }
+        const peer = new Peer();
+        this.peer = peer;
 
         peer.on('open', () => {
-          this.conn = peer.connect(this.PEER_PREFIX + code, { reliable: true });
-          this.setupControllerConnection();
+          if (this.attempt !== attempt || relayStarted) return;
+          p2pConn = peer.connect(this.PEER_PREFIX + code, { reliable: true });
+          this.setupControllerConnection(p2pConn);
         });
 
         peer.on('disconnected', () => {
@@ -1014,45 +1202,59 @@
         peer.on('error', (err) => {
           if (this.peer !== peer) return;
           if (this.conn && this.conn.open) return; // 接続済みならシグナリングの一時エラーは無視
-          if (err && err.type === 'peer-unavailable') {
-            fail('テレビ画面が見つかりません。4桁コードを確認してください。');
-          } else {
-            fail('サーバーに接続できません。ネットワークを確認してください。');
-          }
+          if (err && err.type === 'peer-unavailable') tvNotFound = true;
+          // P2Pが使えない場合はすぐ中継に切り替える（テレビ側が中継のみで待機している場合もある）
+          startRelay();
         });
       },
 
-      setupControllerConnection() {
-        this.conn.on('open', () => {
+      setupControllerConnection(conn) {
+        conn.on('open', () => {
+          if (this.role !== 'controller' || !this.attempt || (this.conn && this.conn.open && this.conn !== conn)) {
+            conn.close();
+            return;
+          }
+          this.conn = conn;
+          this.attempt = null;
           if (this.clearFailTimer) this.clearFailTimer();
+          if (!conn.isRelay && this.relay) { try { this.relay.end(true); } catch (e) {} this.relay = null; }
           const btn = document.getElementById('connectToTvBtn');
           btn.disabled = false;
           btn.classList.remove('opacity-60');
           document.getElementById('ctrlErrorMsg').classList.add('hidden');
-          this.updateCtrlStatus('テレビと接続中', 'bg-emerald-400');
+          this.updateCtrlStatus(conn.isRelay ? 'テレビと接続中（中継）' : 'テレビと接続中', 'bg-emerald-400');
           document.getElementById('ctrlConnectView').classList.add('hidden');
           document.getElementById('ctrlActiveView').classList.remove('hidden');
           this.localVibrate([40, 40, 40]);
           Input.calibrate(true); // 今の持ち方をニュートラルにする
           WakeLock.request();
 
-          // 約30fpsでスマホの傾きデータをテレビへ送信＆ミニモニター更新
+          // スマホの傾きデータをテレビへ送信＆ミニモニター更新
+          // （P2Pは約30fps、中継は負荷を抑えて約20fps・変化があった時だけ）
+          clearInterval(this.sendInterval);
+          let lastSent = '';
+          let lastSentAt = 0;
           this.sendInterval = setInterval(() => {
-            if (!this.conn || !this.conn.open) return;
-            this.conn.send({
-              type: 'motion',
-              roll: Number(Input.targetRoll.toFixed(3)),
-              pitch: Number(Input.targetPitch.toFixed(3))
-            });
+            if (this.conn !== conn || !conn.open) return;
+            const roll = Number(Input.targetRoll.toFixed(conn.isRelay ? 2 : 3));
+            const pitch = Number(Input.targetPitch.toFixed(conn.isRelay ? 2 : 3));
+            const key = roll + ',' + pitch;
+            const now = performance.now();
+            if (!conn.isRelay || key !== lastSent || now - lastSentAt > 1000) {
+              conn.send({ type: 'motion', roll, pitch });
+              lastSent = key;
+              lastSentAt = now;
+            }
             const dot = document.getElementById('tiltDot');
             if (dot) {
               dot.style.left = `${50 + Input.targetRoll * 40}%`;
               dot.style.top = `${50 + Input.targetPitch * 40}%`;
             }
-          }, 33);
+          }, conn.isRelay ? 50 : 33);
         });
 
-        this.conn.on('data', (data) => {
+        conn.on('data', (data) => {
+          if (this.conn !== conn) return;
           if (!data || typeof data !== 'object') return;
           if (data.type === 'vibrate') {
             this.localVibrate(data.pattern);
@@ -1076,7 +1278,8 @@
           }
         });
 
-        this.conn.on('close', () => {
+        conn.on('close', () => {
+          if (this.conn !== conn) return;
           clearInterval(this.sendInterval);
           if (this.role !== 'controller') return;
           this.updateCtrlStatus('切断されました', 'bg-rose-500');
@@ -1089,10 +1292,8 @@
           WakeLock.release();
         });
 
-        this.conn.on('error', () => {
-          if (this.failConnect && !(this.conn && this.conn.open)) {
-            this.failConnect('テレビとの接続に失敗しました。同じWi-Fiに接続しているか確認してください。');
-          }
+        conn.on('error', () => {
+          // P2P接続が失敗しても、接続試行中なら中継経路での接続を待つ（全体のタイムアウトで判定）
         });
       },
 
@@ -1145,8 +1346,12 @@
         if (this.clearFailTimer) this.clearFailTimer();
         const wasHost = this.role === 'host';
         this.role = 'none';
+        this.attempt = null;
         if (this.conn) { this.conn.close(); this.conn = null; }
         if (this.peer) { this.peer.destroy(); this.peer = null; }
+        // end(false) で送信待ちの「切断通知」を送り切ってから閉じる
+        if (this.relay) { try { this.relay.end(false); } catch (e) {} this.relay = null; }
+        this.relayTopic = null;
         if (wasHost) {
           Input.gyroEnabled = Input.hasSensorData;
           Input.updateSensorUI(Input.gyroEnabled);
