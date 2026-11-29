@@ -1,0 +1,2424 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>MOTION ARCADE - スマホ体感ミニゲーム集</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Tone.js (プロシージャル効果音生成用) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+  <!-- PeerJS (テレビ画面とスマホリモコンのリアルタイムP2P通信用) -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- QRコード生成（テレビ画面に接続用QRを表示） -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <!-- Google Fonts -->
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Noto+Sans+JP:wght@400;700;900&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --neon-cyan: #00f3ff;
+      --neon-pink: #ff007f;
+      --neon-gold: #ffd700;
+      --bg-dark: #070b14;
+    }
+
+    body {
+      font-family: 'Noto Sans JP', sans-serif;
+      background-color: var(--bg-dark);
+      color: #f8fafc;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      touch-action: none; /* ゲーム中の意図しないスクロールやズームを防止 */
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .font-cyber {
+      font-family: 'Orbitron', sans-serif;
+    }
+
+    /* ネオンエフェクト */
+    .neon-text-cyan {
+      text-shadow: 0 0 8px rgba(0, 243, 255, 0.8), 0 0 18px rgba(0, 243, 255, 0.4);
+    }
+    .neon-text-pink {
+      text-shadow: 0 0 8px rgba(255, 0, 127, 0.8), 0 0 18px rgba(255, 0, 127, 0.4);
+    }
+    .neon-text-gold {
+      text-shadow: 0 0 8px rgba(255, 215, 0, 0.8), 0 0 18px rgba(255, 215, 0, 0.4);
+    }
+
+    /* ゲームボタンのカスタムスタイル */
+    .game-btn {
+      transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+      box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    }
+    .game-btn:active {
+      transform: scale(0.95);
+    }
+
+    .card-hover {
+      transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+    }
+    .card-hover:hover {
+      transform: translateY(-4px);
+    }
+    .card-hover:active {
+      transform: scale(0.98);
+    }
+
+    /* キャンバス設定 */
+    #gameCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at center, #0f172a 0%, #050811 100%);
+    }
+
+    /* メニュー背景のグリッドアニメーション */
+    .cyber-grid {
+      background-image: 
+        linear-gradient(to right, rgba(0, 243, 255, 0.06) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(0, 243, 255, 0.06) 1px, transparent 1px);
+      background-size: 32px 32px;
+    }
+
+    /* カスタムスクロールバー（メニュー画面用） */
+    .menu-scroll {
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      touch-action: pan-y;
+    }
+  </style>
+</head>
+<body class="w-screen h-screen flex flex-col bg-[#070b14]">
+
+  <!-- ==================== 1. メニュー画面 ==================== -->
+  <div id="menuScreen" class="fixed inset-0 z-30 flex flex-col items-center justify-between cyber-grid menu-scroll p-4 sm:p-6">
+    <!-- ヘッダー -->
+    <header class="w-full max-w-3xl text-center mt-2 sm:mt-4">
+      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-950/70 border border-cyan-500/40 text-cyan-300 text-xs font-bold tracking-wider mb-3">
+        <span id="sensorDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse"></span>
+        <span id="sensorStatusText">タッチ / マウス操作モード</span>
+      </div>
+      <h1 class="font-cyber text-3xl sm:text-5xl font-black tracking-wider text-white neon-text-cyan">
+        MOTION ARCADE
+      </h1>
+      <p class="text-slate-300 text-xs sm:text-sm mt-2">
+        スマホを傾けて・振って挑む3つのサイバー・ミニゲーム！
+      </p>
+    </header>
+
+    <!-- センサー有効化＆オーディオ設定バー -->
+    <div class="w-full max-w-3xl my-4 flex flex-wrap items-center justify-center gap-3">
+      <button id="enableSensorBtn" class="game-btn flex items-center gap-2 px-5 py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-bold text-sm sm:text-base border border-cyan-300/40">
+        <!-- ジャイロアイコン (SVG) -->
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"></path>
+        </svg>
+        <span id="sensorBtnLabel">スマホのモーションセンサーを有効にする</span>
+      </button>
+
+      <button id="soundToggleBtn" class="game-btn flex items-center gap-2 px-4 py-3 rounded-2xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 font-bold text-sm border border-slate-600/60">
+        <span id="soundIcon">🔊</span>
+        <span id="soundLabel">サウンド ON</span>
+      </button>
+    </div>
+
+    <!-- テレビ＆スマホ2画面連携パネル -->
+    <div class="w-full max-w-3xl mb-4 rounded-2xl bg-slate-900/90 border border-indigo-500/40 p-3.5 sm:p-4 shadow-xl">
+      <div class="flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div class="text-center sm:text-left">
+          <div class="flex items-center justify-center sm:justify-start gap-2">
+            <span class="text-xs font-cyber font-bold px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 border border-indigo-400/40">TV LINK</span>
+            <span class="text-sm font-bold text-white">テレビ大画面 ＋ スマホリモコン連携</span>
+          </div>
+          <p id="tvLinkDesc" class="text-xs text-slate-400 mt-1">
+            PC/テレビ側で「テレビ画面」を開き、スマホ側で4桁コードを入力してリモコン化！
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center justify-center gap-2 shrink-0">
+          <button id="hostTvBtn" class="game-btn px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-bold border border-indigo-400/50">
+            📺 テレビ画面で待機
+          </button>
+          <button id="openControllerBtn" class="game-btn px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold border border-emerald-400/50">
+            📱 スマホリモコン化
+          </button>
+        </div>
+      </div>
+
+      <!-- テレビ待機時の4桁コード表示バー -->
+      <div id="tvHostStatusPanel" class="hidden mt-3 pt-3 border-t border-slate-700/80 flex flex-col sm:flex-row items-center justify-between gap-2">
+        <div class="flex items-center gap-2 text-xs sm:text-sm">
+          <span id="tvHostDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping"></span>
+          <span id="tvHostStatusText" class="text-indigo-200 font-bold">スマホからの接続を待機中...</span>
+        </div>
+        <div class="flex items-center gap-3">
+          <div class="flex items-center gap-2">
+            <span class="text-xs text-slate-400">接続コード:</span>
+            <span id="tvRoomCode" class="font-cyber text-2xl font-black tracking-[0.25em] text-amber-400 bg-slate-950 px-3.5 py-1 rounded-xl border border-amber-400/50">----</span>
+          </div>
+          <div id="tvQrBox" class="hidden flex flex-col items-center gap-1">
+            <div id="tvQr" class="bg-white p-1.5 rounded-lg"></div>
+            <span class="text-[10px] text-slate-400">スマホで読み取り</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- トーストメッセージ（alertの代替） -->
+    <div id="toastMessage" class="hidden w-full max-w-md mb-3 px-4 py-2.5 rounded-xl bg-slate-800/95 border border-cyan-400/50 text-cyan-200 text-xs sm:text-sm text-center shadow-lg"></div>
+
+    <!-- ミニゲーム選択カード -->
+    <main class="w-full max-w-3xl grid grid-cols-1 md:grid-cols-3 gap-4 my-auto py-2">
+      <!-- カード1: セイバー戦 -->
+      <button onclick="startGame('saber')" class="card-hover text-left relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900/95 to-cyan-950/60 border-2 border-cyan-500/40 hover:border-cyan-400 p-5 flex flex-col justify-between shadow-xl">
+        <div>
+          <div class="flex items-center justify-between mb-3">
+            <div class="w-12 h-12 rounded-xl bg-cyan-500/20 border border-cyan-400/50 flex items-center justify-center text-cyan-300">
+              <!-- セイバーSVG -->
+              <svg class="w-7 h-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M14.5 17.5L3 6V3h3l11.5 11.5" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M13 19l6-6" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M16 16l4 4" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <span class="font-cyber text-xs px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 font-bold">
+              BEST: <span id="best-saber">0</span>
+            </span>
+          </div>
+          <h2 class="font-cyber text-lg font-bold text-white mb-1">CYBER SABER</h2>
+          <p class="text-cyan-300 text-xs font-bold mb-2">セイバー戦・弾き返しアクション</p>
+          <p class="text-slate-300 text-xs leading-relaxed">
+            スマホを振って（またはスワイプして）光の剣を振るえ！迫るエネルギー弾をタイミングよく斬り返せ！
+          </p>
+        </div>
+        <div class="mt-4 pt-3 border-t border-cyan-500/20 flex items-center justify-between text-xs font-bold text-cyan-400">
+          <span>操作: 振る / スワイプ</span>
+          <span>PLAY &rarr;</span>
+        </div>
+      </button>
+
+      <!-- カード2: シューティング -->
+      <button onclick="startGame('shooter')" class="card-hover text-left relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900/95 to-pink-950/60 border-2 border-pink-500/40 hover:border-pink-400 p-5 flex flex-col justify-between shadow-xl">
+        <div>
+          <div class="flex items-center justify-between mb-3">
+            <div class="w-12 h-12 rounded-xl bg-pink-500/20 border border-pink-400/50 flex items-center justify-center text-pink-300">
+              <!-- 照準SVG -->
+              <svg class="w-7 h-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="8"/>
+                <line x1="12" y1="2" x2="12" y2="6"/>
+                <line x1="12" y1="18" x2="12" y2="22"/>
+                <line x1="2" y1="12" x2="6" y2="12"/>
+                <line x1="18" y1="12" x2="22" y2="12"/>
+                <circle cx="12" cy="12" r="2" fill="currentColor"/>
+              </svg>
+            </div>
+            <span class="font-cyber text-xs px-2.5 py-1 rounded-lg bg-pink-500/20 text-pink-300 font-bold">
+              BEST: <span id="best-shooter">0</span>
+            </span>
+          </div>
+          <h2 class="font-cyber text-lg font-bold text-white mb-1">GYRO SHOOTER</h2>
+          <p class="text-pink-300 text-xs font-bold mb-2">3D空間ジャイロ・シューティング</p>
+          <p class="text-slate-300 text-xs leading-relaxed">
+            スマホを上下左右に傾けて照準を合わせ、タップでレーザー発射！襲い来るドローン編隊を撃墜せよ！
+          </p>
+        </div>
+        <div class="mt-4 pt-3 border-t border-pink-500/20 flex items-center justify-between text-xs font-bold text-pink-400">
+          <span>操作: 傾ける + タップ</span>
+          <span>PLAY &rarr;</span>
+        </div>
+      </button>
+
+      <!-- カード3: フライト -->
+      <button onclick="startGame('flight')" class="card-hover text-left relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900/95 to-amber-950/60 border-2 border-amber-500/40 hover:border-amber-400 p-5 flex flex-col justify-between shadow-xl">
+        <div>
+          <div class="flex items-center justify-between mb-3">
+            <div class="w-12 h-12 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-300">
+              <!-- フライト機体SVG -->
+              <svg class="w-7 h-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 2L4 19l8-4 8 4L12 2z" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <span class="font-cyber text-xs px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 font-bold">
+              BEST: <span id="best-flight">0</span>
+            </span>
+          </div>
+          <h2 class="font-cyber text-lg font-bold text-white mb-1">HYPER FLIGHT</h2>
+          <p class="text-amber-300 text-xs font-bold mb-2">超音速ネオン・フライト</p>
+          <p class="text-slate-300 text-xs leading-relaxed">
+            スマホを傾けて機体を自在に操縦！赤い障害物を回避しつつ、光るリングをくぐって加速しろ！
+          </p>
+        </div>
+        <div class="mt-4 pt-3 border-t border-amber-500/20 flex items-center justify-between text-xs font-bold text-amber-400">
+          <span>操作: 上下左右に傾ける</span>
+          <span>PLAY &rarr;</span>
+        </div>
+      </button>
+    </main>
+
+    <!-- フッターヒント -->
+    <footer class="w-full max-w-3xl text-center text-slate-400 text-xs mt-4 pb-2">
+      PCではマウス移動・クリック・ドラッグ（スワイプ）でそのまま遊べます
+    </footer>
+  </div>
+
+  <!-- ==================== 2. ゲームプレイ画面 ==================== -->
+  <div id="gameScreen" class="hidden fixed inset-0 z-20 flex flex-col bg-[#050811]">
+    <!-- 上部HUDバー（Canvasの外側に配置） -->
+    <div class="w-full px-3 sm:px-5 py-2.5 bg-slate-900/90 border-b border-slate-700/80 flex items-center justify-between gap-2 shrink-0">
+      <div class="flex items-center gap-3">
+        <button id="backToMenuBtn" class="game-btn px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-600">
+          ← 戻る
+        </button>
+        <div>
+          <div id="hudGameTitle" class="font-cyber text-xs sm:text-sm font-bold text-cyan-400 leading-tight">CYBER SABER</div>
+          <div id="hudLives" class="text-xs sm:text-sm tracking-widest mt-0.5">❤️❤️❤️</div>
+        </div>
+      </div>
+
+      <!-- スコアとタイマー -->
+      <div class="flex items-center gap-4 sm:gap-6">
+        <div class="text-right">
+          <div class="text-[10px] text-slate-400 font-cyber">TIME</div>
+          <div id="hudTimer" class="font-cyber text-base sm:text-xl font-bold text-white">45.0</div>
+        </div>
+        <div class="text-right min-w-[70px]">
+          <div class="text-[10px] text-slate-400 font-cyber">SCORE</div>
+          <div id="hudScore" class="font-cyber text-base sm:text-xl font-bold text-amber-400">0</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ゲームキャンバスコンテナ -->
+    <div id="canvasContainer" class="relative flex-1 w-full overflow-hidden">
+      <canvas id="gameCanvas"></canvas>
+
+      <!-- ゲーム内ガイドメッセージ（開始直後などに一時表示） -->
+      <div id="inGameBanner" class="pointer-events-none hidden absolute top-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-slate-900/85 border border-cyan-400/50 text-cyan-200 text-xs sm:text-sm font-bold whitespace-nowrap shadow-lg">
+      </div>
+    </div>
+
+    <!-- 下部コントロールバー（Canvasの外側に配置：キャリブレーション＆補助アクション） -->
+    <div class="w-full px-3 sm:px-5 py-2.5 bg-slate-900/90 border-t border-slate-700/80 flex items-center justify-between gap-2 shrink-0">
+      <button id="calibrateBtn" class="game-btn flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-bold border border-cyan-500/40">
+        <span>🎯</span>
+        <span>傾きリセット</span>
+      </button>
+
+      <div id="hudHintText" class="text-[11px] sm:text-xs text-slate-300 text-center truncate px-2">
+        スマホを振るか、画面をスワイプして斬る！
+      </div>
+
+      <button id="actionBtn" class="game-btn px-4 py-2 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 text-white text-xs sm:text-sm font-bold border border-pink-400/50 shadow-lg">
+        斬る / 発射
+      </button>
+    </div>
+  </div>
+
+  <!-- ==================== 3. リザルト画面（モーダル） ==================== -->
+  <div id="resultModal" class="hidden fixed inset-0 z-40 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4">
+    <div class="w-full max-w-md rounded-3xl bg-slate-900 border-2 border-cyan-500/50 p-6 sm:p-8 text-center shadow-2xl">
+      <div id="resultBadge" class="inline-block px-3 py-1 rounded-full bg-cyan-500/20 text-cyan-300 font-cyber text-xs font-bold mb-2">
+        MISSION COMPLETE
+      </div>
+      <h2 id="resultGameTitle" class="font-cyber text-2xl font-black text-white mb-4">CYBER SABER</h2>
+
+      <div class="my-4 py-4 rounded-2xl bg-slate-950/80 border border-slate-800">
+        <div class="text-xs text-slate-400 font-cyber mb-1">FINAL SCORE</div>
+        <div id="resultScore" class="font-cyber text-4xl sm:text-5xl font-black text-amber-400 neon-text-gold">0</div>
+        <div id="newRecordBadge" class="hidden mt-2 inline-block px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/60 text-amber-300 text-xs font-bold">
+          ★ NEW HIGH SCORE! ★
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3 mb-6 text-sm">
+        <div class="rounded-xl bg-slate-800/70 p-3 border border-slate-700">
+          <div class="text-xs text-slate-400 font-cyber">RANK</div>
+          <div id="resultRank" class="font-cyber text-2xl font-black text-cyan-400">A</div>
+        </div>
+        <div class="rounded-xl bg-slate-800/70 p-3 border border-slate-700">
+          <div class="text-xs text-slate-400 font-cyber">MAX COMBO</div>
+          <div id="resultCombo" class="font-cyber text-2xl font-black text-pink-400">0</div>
+        </div>
+      </div>
+
+      <div class="flex gap-3">
+        <button id="retryBtn" class="game-btn flex-1 py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-bold text-sm sm:text-base border border-cyan-300/40">
+          もう一度遊ぶ
+        </button>
+        <button id="resultMenuBtn" class="game-btn flex-1 py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm sm:text-base border border-slate-600">
+          メニューへ
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 4. スマホリモコン専用画面 ==================== -->
+  <div id="controllerScreen" class="hidden fixed inset-0 z-50 flex flex-col bg-[#070b14] cyber-grid p-4">
+    <!-- リモコン上部バー -->
+    <div class="w-full max-w-md mx-auto flex items-center justify-between gap-2 pb-3 border-b border-slate-800 shrink-0">
+      <button id="exitControllerBtn" class="game-btn px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-xs font-bold border border-slate-600">
+        ← 終了
+      </button>
+      <div class="flex items-center gap-2">
+        <span id="ctrlStatusDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+        <span id="ctrlStatusText" class="text-xs font-bold text-slate-300">未接続</span>
+      </div>
+      <div class="font-cyber text-xs font-bold text-amber-400">
+        SCORE: <span id="ctrlScore">0</span>
+      </div>
+    </div>
+
+    <!-- 接続前：4桁コード入力フォーム -->
+    <div id="ctrlConnectView" class="flex-1 flex flex-col items-center justify-center w-full max-w-md mx-auto gap-5">
+      <div class="text-center">
+        <div class="text-4xl mb-2">📱⚡📺</div>
+        <h2 class="font-cyber text-xl font-black text-white neon-text-cyan">SMART CONTROLLER</h2>
+        <p class="text-slate-300 text-xs sm:text-sm mt-2">
+          テレビ画面に表示されている4桁のコードを入力してください
+        </p>
+      </div>
+
+      <input id="roomCodeInput" type="tel" inputmode="numeric" maxlength="4" placeholder="1234"
+        class="w-48 text-center font-cyber text-4xl font-black tracking-[0.25em] py-3 px-4 rounded-2xl bg-slate-900 text-amber-400 border-2 border-cyan-500/60 focus:outline-none focus:border-cyan-300" />
+
+      <button id="connectToTvBtn" class="game-btn w-full max-w-xs py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-600 text-white font-bold text-base border border-emerald-300/50 shadow-xl">
+        センサー有効化 ＆ テレビに接続
+      </button>
+
+      <p id="ctrlErrorMsg" class="hidden text-xs text-rose-400 font-bold text-center"></p>
+    </div>
+
+    <!-- 接続後：Wiiリモコン風コントローラーUI -->
+    <div id="ctrlActiveView" class="hidden flex-1 flex flex-col justify-between w-full max-w-md mx-auto pt-3 gap-3">
+      <!-- 傾きモニター＆遠隔ゲーム選択 -->
+      <div class="grid grid-cols-2 gap-3 shrink-0">
+        <!-- 傾きインジケーター -->
+        <div class="rounded-2xl bg-slate-900/90 border border-slate-700 p-3 flex flex-col items-center justify-center">
+          <div class="text-[10px] font-cyber text-slate-400 mb-1.5">TILT MONITOR</div>
+          <div class="relative w-20 h-20 rounded-full bg-slate-950 border border-cyan-500/40">
+            <div class="absolute inset-x-0 top-1/2 h-px bg-cyan-500/20"></div>
+            <div class="absolute inset-y-0 left-1/2 w-px bg-cyan-500/20"></div>
+            <div id="tiltDot" class="absolute w-3.5 h-3.5 -ml-[7px] -mt-[7px] rounded-full bg-cyan-400 shadow-[0_0_10px_#00f3ff]" style="left: 50%; top: 50%;"></div>
+          </div>
+        </div>
+
+        <!-- テレビ側ゲーム遠隔切り替え -->
+        <div class="rounded-2xl bg-slate-900/90 border border-slate-700 p-2.5 flex flex-col justify-between gap-1.5">
+          <div class="text-[10px] font-cyber text-slate-400 text-center">TV GAME SELECT</div>
+          <button onclick="Remote.sendCommand('start_saber')" class="game-btn py-1.5 rounded-lg bg-cyan-950 border border-cyan-500/50 text-cyan-300 text-xs font-bold">⚔️ セイバー</button>
+          <button onclick="Remote.sendCommand('start_shooter')" class="game-btn py-1.5 rounded-lg bg-pink-950 border border-pink-500/50 text-pink-300 text-xs font-bold">🔫 シューター</button>
+          <button onclick="Remote.sendCommand('start_flight')" class="game-btn py-1.5 rounded-lg bg-amber-950 border border-amber-500/50 text-amber-300 text-xs font-bold">🚀 フライト</button>
+        </div>
+      </div>
+
+      <!-- メイントリガーパッド（タップ＆スワイプ対応） -->
+      <div id="ctrlTriggerPad" class="flex-1 min-h-[180px] rounded-3xl bg-gradient-to-br from-cyan-950/90 via-slate-900 to-pink-950/90 border-2 border-cyan-400/60 shadow-[0_0_30px_rgba(0,243,255,0.2)] flex flex-col items-center justify-center text-center p-4 active:scale-[0.98] transition-transform cursor-pointer">
+        <div id="ctrlMainIcon" class="text-5xl mb-2">⚔️</div>
+        <div id="ctrlMainLabel" class="font-cyber text-2xl font-black text-white neon-text-cyan">ACTION / SLASH</div>
+        <p class="text-xs text-slate-300 mt-2">タップで発射・斬る ／ 振る・スワイプで斬撃！</p>
+      </div>
+
+      <!-- 下部ユーティリティボタン -->
+      <div class="grid grid-cols-2 gap-3 shrink-0 pb-1">
+        <button id="ctrlCalibrateBtn" class="game-btn py-3.5 rounded-2xl bg-slate-800 border border-cyan-500/50 text-cyan-300 font-bold text-sm">
+          🎯 傾きリセット
+        </button>
+        <button onclick="Remote.sendCommand('menu')" class="game-btn py-3.5 rounded-2xl bg-slate-800 border border-slate-600 text-slate-200 font-bold text-sm">
+          🏠 TVメニューへ
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /* =========================================================================
+     * MOTION ARCADE - メインスクリプト
+     * 1. サウンドシステム (Tone.js プロシージャル生成)
+     * 2. ハイブリッド入力システム (ジャイロ/加速度センサー + マウス/タッチ)
+     * 3. 3つのミニゲームエンジン (セイバー戦 / シューティング / フライト)
+     * ========================================================================= */
+
+    // ==================== グローバル状態管理 ====================
+    const AppState = {
+      currentScreen: 'menu', // 'menu' | 'game' | 'result'
+      currentGame: null,     // 'saber' | 'shooter' | 'flight'
+      soundEnabled: true,
+      audioInitialized: false,
+      highScores: {
+        saber: 0,
+        shooter: 0,
+        flight: 0
+      },
+      animationId: null,
+      lastTime: 0
+    };
+
+    // ローカルストレージからハイスコアを安全に読み込み
+    function loadHighScores() {
+      try {
+        const saved = localStorage.getItem('motion_arcade_scores');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          AppState.highScores = { ...AppState.highScores, ...parsed };
+        }
+      } catch (e) {
+        // ストレージ制限環境ではメモリのみ使用
+      }
+      updateHighScoreUI();
+    }
+
+    function saveHighScore(gameKey, score) {
+      let isNew = false;
+      if (score > (AppState.highScores[gameKey] || 0)) {
+        AppState.highScores[gameKey] = score;
+        isNew = true;
+        try {
+          localStorage.setItem('motion_arcade_scores', JSON.stringify(AppState.highScores));
+        } catch (e) {}
+      }
+      updateHighScoreUI();
+      return isNew;
+    }
+
+    function updateHighScoreUI() {
+      document.getElementById('best-saber').textContent = AppState.highScores.saber;
+      document.getElementById('best-shooter').textContent = AppState.highScores.shooter;
+      document.getElementById('best-flight').textContent = AppState.highScores.flight;
+    }
+
+    // トースト通知（alert不使用）
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toastMessage');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.classList.add('hidden');
+      }, 3500);
+    }
+
+    // ==================== 1. サウンドシステム (Tone.js) ====================
+    const SoundFX = {
+      synth: null,
+      metalSynth: null,
+      noiseSynth: null,
+
+      async init() {
+        if (AppState.audioInitialized || typeof Tone === 'undefined') return;
+        try {
+          await Tone.start();
+          this.synth = new Tone.PolySynth(Tone.Synth, {
+            oscillator: { type: 'sawtooth' },
+            envelope: { attack: 0.01, decay: 0.15, sustain: 0.05, release: 0.2 }
+          }).toDestination();
+          this.synth.volume.value = -12;
+
+          this.metalSynth = new Tone.MembraneSynth({
+            pitchDecay: 0.05,
+            octaves: 4,
+            envelope: { attack: 0.005, decay: 0.2, sustain: 0 }
+          }).toDestination();
+          this.metalSynth.volume.value = -8;
+
+          this.noiseSynth = new Tone.NoiseSynth({
+            noise: { type: 'white' },
+            envelope: { attack: 0.005, decay: 0.12, sustain: 0 }
+          }).toDestination();
+          this.noiseSynth.volume.value = -16;
+
+          AppState.audioInitialized = true;
+        } catch (e) {
+          // オーディオ初期化失敗時は無音で続行
+        }
+      },
+
+      playSlash() {
+        if (!AppState.soundEnabled || !AppState.audioInitialized) return;
+        try {
+          this.noiseSynth.triggerAttackRelease('16n');
+          this.synth.triggerAttackRelease(['C4', 'G4'], '32n');
+        } catch (e) {}
+      },
+
+      playDeflect(combo = 1) {
+        if (!AppState.soundEnabled || !AppState.audioInitialized) return;
+        try {
+          const notes = ['C5', 'D5', 'E5', 'G5', 'A5', 'C6'];
+          const note = notes[Math.min(combo - 1, notes.length - 1)];
+          this.synth.triggerAttackRelease([note, 'E6'], '16n');
+        } catch (e) {}
+      },
+
+      playLaser() {
+        if (!AppState.soundEnabled || !AppState.audioInitialized) return;
+        try {
+          this.metalSynth.triggerAttackRelease('G4', '32n');
+        } catch (e) {}
+      },
+
+      playExplosion() {
+        if (!AppState.soundEnabled || !AppState.audioInitialized) return;
+        try {
+          this.noiseSynth.triggerAttackRelease('8n');
+          this.metalSynth.triggerAttackRelease('C2', '8n');
+        } catch (e) {}
+      },
+
+      playRing(combo = 1) {
+        if (!AppState.soundEnabled || !AppState.audioInitialized) return;
+        try {
+          const base = 440 + Math.min(combo, 10) * 55;
+          this.synth.triggerAttackRelease(base, '16n');
+        } catch (e) {}
+      },
+
+      playDamage() {
+        if (!AppState.soundEnabled || !AppState.audioInitialized) return;
+        try {
+          this.metalSynth.triggerAttackRelease('G1', '8n');
+          this.synth.triggerAttackRelease(['C2', 'Db2'], '8n');
+        } catch (e) {}
+      }
+    };
+
+    // ==================== 2. ハイブリッド・モーション入力システム ====================
+    const Input = {
+      gyroEnabled: false,
+      sensorsAttached: false,
+      // 正規化された傾き (-1.0 ～ 1.0)
+      roll: 0,   // 左右の傾き
+      pitch: 0,  // 上下の傾き
+      // 目標値（スムーズ補間用）
+      targetRoll: 0,
+      targetPitch: 0,
+      // キャリブレーション基準角
+      baseTiltX: 0,
+      baseTiltY: 45,
+      rawBeta: 45,
+      rawGamma: 0,
+      hasSensorData: false,
+
+      // ポインタ・スワイプ追跡
+      pointerDown: false,
+      lastPointerX: 0,
+      lastPointerY: 0,
+      pointerX: 0.5, // 0..1
+      pointerY: 0.5, // 0..1
+
+      // スラッシュ（振り）検知コールバック
+      lastSlashTime: 0,
+      onSlashCallback: null,
+      onFireCallback: null,
+
+      // センサー許可リクエスト（iOS 13+ 対応）
+      async requestMotionPermission() {
+        if (this.gyroEnabled && this.hasSensorData) return true;
+        if (!window.isSecureContext) {
+          showToast('モーションセンサーは HTTPS で開いたページでのみ使えます。タッチ/マウス操作で遊べます。');
+          return false;
+        }
+        try {
+          let granted = false;
+          if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+            const resOri = await DeviceOrientationEvent.requestPermission();
+            if (resOri === 'granted') granted = true;
+            if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+              await DeviceMotionEvent.requestPermission();
+            }
+          } else if ('DeviceOrientationEvent' in window) {
+            granted = true;
+          }
+
+          if (granted) {
+            this.attachSensors();
+            // PCなどセンサー非搭載の端末ではイベントが来ないので、実データの到着を確認する
+            const start = performance.now();
+            while (!this.hasSensorData && performance.now() - start < 1200) {
+              await new Promise((r) => setTimeout(r, 100));
+            }
+            if (this.hasSensorData) {
+              this.gyroEnabled = true;
+              this.updateSensorUI(true);
+              showToast('モーションセンサーを有効にしました！スマホを動かして操作できます。');
+              return true;
+            }
+            showToast('この端末ではモーションセンサーが見つかりません。タッチ/マウス操作で遊べます。');
+          } else {
+            showToast('センサー許可が得られませんでした。タッチ/マウス操作で遊べます。');
+          }
+        } catch (err) {
+          showToast('この端末ではセンサーを利用できません。タッチ/マウス操作で遊べます。');
+        }
+        return false;
+      },
+
+      attachSensors() {
+        if (this.sensorsAttached) return;
+        this.sensorsAttached = true;
+
+        let firstReading = true;
+        window.addEventListener('deviceorientation', (e) => {
+          if (e.beta === null || e.gamma === null) return;
+          this.rawBeta = e.beta;
+          this.rawGamma = e.gamma;
+          this.hasSensorData = true;
+
+          // 最初の値を受け取った時点の姿勢をニュートラルとする
+          if (firstReading) {
+            firstReading = false;
+            this.calibrate(true);
+          }
+          this.computeTilt();
+        });
+
+        // 画面回転時は基準をとり直す（縦持ち／横持ちどちらでも遊べるように）
+        const onRotate = () => setTimeout(() => this.calibrate(true), 300);
+        if (screen.orientation && screen.orientation.addEventListener) {
+          screen.orientation.addEventListener('change', onRotate);
+        } else {
+          window.addEventListener('orientationchange', onRotate);
+        }
+
+        window.addEventListener('devicemotion', (e) => {
+          const a = e.acceleration;
+          const g = e.accelerationIncludingGravity;
+          let ax, ay, az, mag;
+          if (a && a.x !== null && a.x !== undefined) {
+            // 重力を除いた純粋な加速度が取れる場合
+            ax = a.x || 0; ay = a.y || 0; az = a.z || 0;
+            mag = Math.sqrt(ax * ax + ay * ay + az * az);
+          } else if (g && g.x !== null && g.x !== undefined) {
+            // 重力込みの値しか取れない端末は、重力分(約9.8)を差し引いて判定
+            ax = g.x || 0; ay = g.y || 0; az = g.z || 0;
+            mag = Math.abs(Math.sqrt(ax * ax + ay * ay + az * az) - 9.8);
+          } else {
+            return;
+          }
+          if (mag > 13) {
+            const v = this.toScreenAxes(ax, -ay);
+            this.triggerSlash(v.x, v.y);
+          }
+        });
+      },
+
+      // 画面の回転角（0 / 90 / 180 / 270）
+      screenAngle() {
+        let ang = 0;
+        if (screen.orientation && typeof screen.orientation.angle === 'number') ang = screen.orientation.angle;
+        else if (typeof window.orientation === 'number') ang = window.orientation;
+        return ((ang % 360) + 360) % 360;
+      },
+
+      // 端末座標系のベクトルを画面座標系（右が+x / 下が+y）に変換
+      toScreenAxes(x, y) {
+        switch (this.screenAngle()) {
+          case 90: return { x: -y, y: x };
+          case 180: return { x: -x, y: -y };
+          case 270: return { x: y, y: -x };
+          default: return { x, y };
+        }
+      },
+
+      // 生の beta/gamma から画面基準の傾き（度）を求める
+      rawTilt() {
+        const b = this.rawBeta;
+        const g = this.rawGamma;
+        switch (this.screenAngle()) {
+          case 90: return { x: b, y: -g };
+          case 180: return { x: -g, y: -b };
+          case 270: return { x: -b, y: g };
+          default: return { x: g, y: b };
+        }
+      },
+
+      computeTilt() {
+        const t = this.rawTilt();
+        const wrap = (d) => ((d + 540) % 360) - 180; // -180..180 に正規化
+        const dx = wrap(t.x - this.baseTiltX);
+        const dy = wrap(t.y - this.baseTiltY);
+        // ±30度で最大傾き(-1.0 ~ 1.0)にマッピング
+        this.targetRoll = Math.max(-1, Math.min(1, dx / 30));
+        this.targetPitch = Math.max(-1, Math.min(1, dy / 30));
+      },
+
+      calibrate(silent = false) {
+        const t = this.rawTilt();
+        this.baseTiltX = t.x;
+        this.baseTiltY = t.y;
+        this.targetRoll = 0;
+        this.targetPitch = 0;
+        this.roll = 0;
+        this.pitch = 0;
+        if (!silent && Remote.role !== 'controller') {
+          showInGameBanner('🎯 傾きの基準位置をリセットしました！');
+        }
+      },
+
+      triggerSlash(vx = 1, vy = -1) {
+        const now = performance.now();
+        if (now - this.lastSlashTime < 180) return; // クールダウン
+        this.lastSlashTime = now;
+        if (Remote.role === 'controller') {
+          Remote.sendData({ type: 'slash', vx, vy });
+          Remote.localVibrate(35);
+          return;
+        }
+        if (this.onSlashCallback) {
+          this.onSlashCallback(vx, vy);
+        }
+      },
+
+      triggerFire() {
+        if (Remote.role === 'controller') {
+          Remote.sendData({ type: 'fire' });
+          Remote.localVibrate(25);
+          return;
+        }
+        if (this.onFireCallback) {
+          this.onFireCallback();
+        }
+      },
+
+      update(dt) {
+        // スムージング処理（ジャイロの微振動を抑えて滑らかにする）
+        const lerp = Math.min(1, dt * 14);
+        this.roll += (this.targetRoll - this.roll) * lerp;
+        this.pitch += (this.targetPitch - this.pitch) * lerp;
+      },
+
+      updateSensorUI(active) {
+        const dot = document.getElementById('sensorDot');
+        const text = document.getElementById('sensorStatusText');
+        const btnLabel = document.getElementById('sensorBtnLabel');
+        if (active) {
+          dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping';
+          text.textContent = 'ジャイロ・モーションセンサー稼働中';
+          btnLabel.textContent = 'モーションセンサー有効済み ✓';
+        } else {
+          dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse';
+          text.textContent = 'タッチ / マウス操作モード';
+          btnLabel.textContent = 'スマホのモーションセンサーを有効にする';
+        }
+      }
+    };
+
+    // ==================== 2.5 テレビ画面 ⇔ スマホリモコン通信 (PeerJS / WebRTC) ====================
+    const Remote = {
+      role: 'none', // 'none' | 'host' | 'controller'
+      peer: null,
+      conn: null,
+      roomCode: '',
+      sendInterval: null,
+      PEER_PREFIX: 'motion-arcade-tv-',
+
+      // 【テレビ画面側】4桁コードを生成してスマホからの接続を待機
+      startTvHost() {
+        if (typeof Peer === 'undefined') {
+          showToast('通信ライブラリの読み込みに失敗しました。ネットワークをご確認ください。');
+          return;
+        }
+        this.cleanup();
+        this.role = 'host';
+        this.hostAttempts = 0;
+        this.createHostPeer();
+      },
+
+      createHostPeer() {
+        this.roomCode = String(Math.floor(1000 + Math.random() * 9000));
+
+        const panel = document.getElementById('tvHostStatusPanel');
+        const codeEl = document.getElementById('tvRoomCode');
+        const statusEl = document.getElementById('tvHostStatusText');
+        const dotEl = document.getElementById('tvHostDot');
+
+        panel.classList.remove('hidden');
+        codeEl.textContent = this.roomCode;
+        statusEl.textContent = '待機サーバーに接続中...';
+        dotEl.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping';
+        this.renderQr(null);
+
+        const peer = new Peer(this.PEER_PREFIX + this.roomCode);
+        this.peer = peer;
+
+        peer.on('open', () => {
+          statusEl.textContent = 'スマホからの接続を待機中...（QRを読み取るか4桁コードを入力）';
+          this.renderQr(this.roomCode);
+          showToast(`テレビ待機モード開始！コード「${this.roomCode}」をスマホに入力してください。`);
+        });
+
+        peer.on('connection', (connection) => {
+          if (this.conn) this.conn.close();
+          this.conn = connection;
+          this.setupHostConnection();
+        });
+
+        // シグナリングサーバーから切れても、既存のP2P接続は維持しつつ再登録する
+        peer.on('disconnected', () => {
+          if (this.peer === peer && !peer.destroyed) {
+            setTimeout(() => { try { peer.reconnect(); } catch (e) {} }, 1000);
+          }
+        });
+
+        peer.on('error', (err) => {
+          if (this.peer !== peer) return;
+          // 同じコードが他の人に使われていたら別のコードで取り直す
+          if (err && err.type === 'unavailable-id' && this.hostAttempts < 5) {
+            this.hostAttempts++;
+            peer.destroy();
+            this.createHostPeer();
+            return;
+          }
+          if (err && (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error')) {
+            statusEl.textContent = '待機サーバーに接続できません。ネットワークを確認して再度お試しください。';
+          } else {
+            statusEl.textContent = '接続エラーが発生しました。もう一度お試しください。';
+          }
+          dotEl.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
+        });
+      },
+
+      // スマホで読み取ると、コード入力済みのリモコン画面が開くQRコード
+      renderQr(code) {
+        const box = document.getElementById('tvQrBox');
+        const holder = document.getElementById('tvQr');
+        if (!box || !holder) return;
+        holder.innerHTML = '';
+        const canShare = location.protocol === 'https:' || location.protocol === 'http:';
+        if (!code || !canShare || typeof QRCode === 'undefined') {
+          box.classList.add('hidden');
+          return;
+        }
+        const url = `${location.origin}${location.pathname}?join=${code}`;
+        new QRCode(holder, { text: url, width: 112, height: 112, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.M });
+        box.classList.remove('hidden');
+      },
+
+      setupHostConnection() {
+        const statusEl = document.getElementById('tvHostStatusText');
+        const dotEl = document.getElementById('tvHostDot');
+
+        this.conn.on('open', () => {
+          statusEl.textContent = '📱 スマホリモコン接続完了！スマホで操作できます';
+          dotEl.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400';
+          Input.gyroEnabled = true; // リモコンからの入力を優先するためPCマウス上書きを抑制
+          Input.updateSensorUI(true);
+          showToast('📱 スマホリモコンが接続されました！');
+          this.broadcastState();
+        });
+
+        this.conn.on('data', (data) => {
+          if (!data || typeof data !== 'object') return;
+          if (data.type === 'motion') {
+            const clamp = (v) => (Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0);
+            Input.targetRoll = clamp(data.roll);
+            Input.targetPitch = clamp(data.pitch);
+          } else if (data.type === 'slash') {
+            Input.triggerSlash(data.vx || 1, data.vy || -1);
+          } else if (data.type === 'fire') {
+            Input.triggerFire();
+          } else if (data.type === 'calibrate') {
+            showInGameBanner('🎯 リモコンの傾き基準をリセットしました！');
+          } else if (data.type === 'command') {
+            if (data.action === 'start_saber') startGame('saber');
+            else if (data.action === 'start_shooter') startGame('shooter');
+            else if (data.action === 'start_flight') startGame('flight');
+            else if (data.action === 'menu') returnToMenu();
+            else if (data.action === 'retry' && AppState.currentGame) startGame(AppState.currentGame);
+          }
+        });
+
+        this.conn.on('close', () => {
+          statusEl.textContent = 'リモコンが切断されました。再接続を待機中...';
+          dotEl.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping';
+          Input.gyroEnabled = Input.hasSensorData;
+          Input.updateSensorUI(Input.gyroEnabled);
+          this.conn = null;
+        });
+      },
+
+      // 【スマホ側】リモコン専用画面を開く
+      openControllerScreen() {
+        document.getElementById('menuScreen').classList.add('hidden');
+        document.getElementById('controllerScreen').classList.remove('hidden');
+        document.getElementById('ctrlConnectView').classList.remove('hidden');
+        document.getElementById('ctrlActiveView').classList.add('hidden');
+        document.getElementById('ctrlErrorMsg').classList.add('hidden');
+      },
+
+      // 【スマホ側】センサー許可を取得しつつテレビに接続
+      async connectAsController() {
+        if (typeof Peer === 'undefined') {
+          const errEl = document.getElementById('ctrlErrorMsg');
+          errEl.textContent = '通信ライブラリの読み込みに失敗しました。';
+          errEl.classList.remove('hidden');
+          return;
+        }
+        const code = document.getElementById('roomCodeInput').value.trim();
+        const errEl = document.getElementById('ctrlErrorMsg');
+        if (!/^\d{4}$/.test(code)) {
+          errEl.textContent = '4桁の数字コードを入力してください。';
+          errEl.classList.remove('hidden');
+          return;
+        }
+        errEl.classList.add('hidden');
+
+        // ユーザージェスチャー内でモーションセンサー許可をリクエスト
+        const sensorOk = await Input.requestMotionPermission();
+        if (!sensorOk) {
+          errEl.textContent = 'モーションセンサーが使えないため、タップ／スワイプ操作のみで接続します。';
+          errEl.classList.remove('hidden');
+        }
+
+        this.cleanup();
+        this.role = 'controller';
+        this.lastCode = code;
+        this.updateCtrlStatus('接続中...', 'bg-amber-400 animate-ping');
+        const btn = document.getElementById('connectToTvBtn');
+        btn.disabled = true;
+        btn.classList.add('opacity-60');
+
+        const peer = new Peer();
+        this.peer = peer;
+        const failTimer = setTimeout(() => {
+          if (this.peer === peer && !(this.conn && this.conn.open)) {
+            fail('接続がタイムアウトしました。テレビ側が待機中か、コードが正しいか確認してください。');
+          }
+        }, 15000);
+        const fail = (msg) => {
+          clearTimeout(failTimer);
+          errEl.textContent = msg;
+          errEl.classList.remove('hidden');
+          this.updateCtrlStatus('接続エラー', 'bg-rose-500');
+          btn.disabled = false;
+          btn.classList.remove('opacity-60');
+        };
+        this.failConnect = fail;
+        this.clearFailTimer = () => clearTimeout(failTimer);
+
+        peer.on('open', () => {
+          this.conn = peer.connect(this.PEER_PREFIX + code, { reliable: true });
+          this.setupControllerConnection();
+        });
+
+        peer.on('disconnected', () => {
+          if (this.peer === peer && !peer.destroyed) {
+            setTimeout(() => { try { peer.reconnect(); } catch (e) {} }, 1000);
+          }
+        });
+
+        peer.on('error', (err) => {
+          if (this.peer !== peer) return;
+          if (this.conn && this.conn.open) return; // 接続済みならシグナリングの一時エラーは無視
+          if (err && err.type === 'peer-unavailable') {
+            fail('テレビ画面が見つかりません。4桁コードを確認してください。');
+          } else {
+            fail('サーバーに接続できません。ネットワークを確認してください。');
+          }
+        });
+      },
+
+      setupControllerConnection() {
+        this.conn.on('open', () => {
+          if (this.clearFailTimer) this.clearFailTimer();
+          const btn = document.getElementById('connectToTvBtn');
+          btn.disabled = false;
+          btn.classList.remove('opacity-60');
+          document.getElementById('ctrlErrorMsg').classList.add('hidden');
+          this.updateCtrlStatus('テレビと接続中', 'bg-emerald-400');
+          document.getElementById('ctrlConnectView').classList.add('hidden');
+          document.getElementById('ctrlActiveView').classList.remove('hidden');
+          this.localVibrate([40, 40, 40]);
+          Input.calibrate(true); // 今の持ち方をニュートラルにする
+          WakeLock.request();
+
+          // 約30fpsでスマホの傾きデータをテレビへ送信＆ミニモニター更新
+          this.sendInterval = setInterval(() => {
+            if (!this.conn || !this.conn.open) return;
+            this.conn.send({
+              type: 'motion',
+              roll: Number(Input.targetRoll.toFixed(3)),
+              pitch: Number(Input.targetPitch.toFixed(3))
+            });
+            const dot = document.getElementById('tiltDot');
+            if (dot) {
+              dot.style.left = `${50 + Input.targetRoll * 40}%`;
+              dot.style.top = `${50 + Input.targetPitch * 40}%`;
+            }
+          }, 33);
+        });
+
+        this.conn.on('data', (data) => {
+          if (!data || typeof data !== 'object') return;
+          if (data.type === 'vibrate') {
+            this.localVibrate(data.pattern);
+          } else if (data.type === 'state') {
+            document.getElementById('ctrlScore').textContent = Math.floor(data.score || 0);
+            const iconEl = document.getElementById('ctrlMainIcon');
+            const labelEl = document.getElementById('ctrlMainLabel');
+            if (data.game === 'saber') {
+              iconEl.textContent = '⚔️';
+              labelEl.textContent = 'SLASH! (振る / タップ)';
+            } else if (data.game === 'shooter') {
+              iconEl.textContent = '🔫';
+              labelEl.textContent = 'FIRE LASER!';
+            } else if (data.game === 'flight') {
+              iconEl.textContent = '🚀';
+              labelEl.textContent = 'HYPER BOOST!';
+            } else {
+              iconEl.textContent = '🎮';
+              labelEl.textContent = 'TV READY';
+            }
+          }
+        });
+
+        this.conn.on('close', () => {
+          clearInterval(this.sendInterval);
+          if (this.role !== 'controller') return;
+          this.updateCtrlStatus('切断されました', 'bg-rose-500');
+          // 再接続できるようにコード入力画面へ戻す
+          document.getElementById('ctrlActiveView').classList.add('hidden');
+          document.getElementById('ctrlConnectView').classList.remove('hidden');
+          const errEl = document.getElementById('ctrlErrorMsg');
+          errEl.textContent = 'テレビとの接続が切れました。もう一度「接続」を押してください。';
+          errEl.classList.remove('hidden');
+          WakeLock.release();
+        });
+
+        this.conn.on('error', () => {
+          if (this.failConnect && !(this.conn && this.conn.open)) {
+            this.failConnect('テレビとの接続に失敗しました。同じWi-Fiに接続しているか確認してください。');
+          }
+        });
+      },
+
+      sendData(payload) {
+        if (this.conn && this.conn.open) {
+          this.conn.send(payload);
+        }
+      },
+
+      sendCommand(action) {
+        this.sendData({ type: 'command', action });
+        this.localVibrate(20);
+      },
+
+      broadcastState(score = 0) {
+        if (this.role !== 'host' || !this.conn || !this.conn.open) return;
+        this.conn.send({
+          type: 'state',
+          screen: AppState.currentScreen,
+          game: AppState.currentGame,
+          score
+        });
+      },
+
+      sendVibrate(pattern) {
+        if (this.role === 'host' && this.conn && this.conn.open) {
+          this.conn.send({ type: 'vibrate', pattern });
+        }
+      },
+
+      localVibrate(pattern) {
+        try {
+          if (navigator.vibrate) navigator.vibrate(pattern);
+        } catch (e) {}
+      },
+
+      updateCtrlStatus(text, dotClass) {
+        document.getElementById('ctrlStatusText').textContent = text;
+        document.getElementById('ctrlStatusDot').className = `w-2.5 h-2.5 rounded-full ${dotClass}`;
+      },
+
+      exitController() {
+        this.cleanup();
+        document.getElementById('controllerScreen').classList.add('hidden');
+        document.getElementById('menuScreen').classList.remove('hidden');
+      },
+
+      cleanup() {
+        clearInterval(this.sendInterval);
+        if (this.clearFailTimer) this.clearFailTimer();
+        const wasHost = this.role === 'host';
+        this.role = 'none';
+        if (this.conn) { this.conn.close(); this.conn = null; }
+        if (this.peer) { this.peer.destroy(); this.peer = null; }
+        if (wasHost) {
+          Input.gyroEnabled = Input.hasSensorData;
+          Input.updateSensorUI(Input.gyroEnabled);
+        }
+        WakeLock.release();
+      }
+    };
+
+    // プレイ中・リモコン使用中に画面が消灯しないようにする
+    const WakeLock = {
+      lock: null,
+      wanted: false,
+      async request() {
+        this.wanted = true;
+        try {
+          if ('wakeLock' in navigator && !this.lock) {
+            this.lock = await navigator.wakeLock.request('screen');
+            this.lock.addEventListener('release', () => { this.lock = null; });
+          }
+        } catch (e) {}
+      },
+      release() {
+        this.wanted = false;
+        try { if (this.lock) this.lock.release(); } catch (e) {}
+        this.lock = null;
+      }
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && WakeLock.wanted) WakeLock.request();
+    });
+
+    // キャンバス上のタッチ＆マウスイベント（PC・非ジャイロ端末用フォールバック）
+    function setupCanvasInput(canvas) {
+      const getNormPos = (clientX, clientY) => {
+        const rect = canvas.getBoundingClientRect();
+        const nx = (clientX - rect.left) / rect.width;
+        const ny = (clientY - rect.top) / rect.height;
+        return { nx: Math.max(0, Math.min(1, nx)), ny: Math.max(0, Math.min(1, ny)) };
+      };
+
+      // マウス操作
+      canvas.addEventListener('mousedown', (e) => {
+        SoundFX.init();
+        Input.pointerDown = true;
+        const { nx, ny } = getNormPos(e.clientX, e.clientY);
+        Input.lastPointerX = nx;
+        Input.lastPointerY = ny;
+        Input.pointerX = nx;
+        Input.pointerY = ny;
+
+        if (!Input.gyroEnabled) {
+          Input.targetRoll = (nx - 0.5) * 2;
+          Input.targetPitch = (ny - 0.5) * 2;
+        }
+        Input.triggerFire();
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (AppState.currentScreen !== 'game') return;
+        const { nx, ny } = getNormPos(e.clientX, e.clientY);
+        const dx = nx - Input.lastPointerX;
+        const dy = ny - Input.lastPointerY;
+
+        if (!Input.gyroEnabled) {
+          Input.targetRoll = (nx - 0.5) * 2;
+          Input.targetPitch = (ny - 0.5) * 2;
+        }
+
+        // ドラッグ中の素早い動きでスラッシュ検知
+        if (Input.pointerDown && Math.hypot(dx, dy) > 0.045) {
+          Input.triggerSlash(dx * 20, dy * 20);
+        }
+        Input.lastPointerX = nx;
+        Input.lastPointerY = ny;
+        Input.pointerX = nx;
+        Input.pointerY = ny;
+      });
+
+      window.addEventListener('mouseup', () => {
+        Input.pointerDown = false;
+      });
+
+      // タッチ操作
+      canvas.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        SoundFX.init();
+        if (e.touches.length === 0) return;
+        const t = e.touches[0];
+        Input.pointerDown = true;
+        const { nx, ny } = getNormPos(t.clientX, t.clientY);
+        Input.lastPointerX = nx;
+        Input.lastPointerY = ny;
+        Input.pointerX = nx;
+        Input.pointerY = ny;
+
+        if (!Input.gyroEnabled) {
+          Input.targetRoll = (nx - 0.5) * 2;
+          Input.targetPitch = (ny - 0.5) * 2;
+        }
+        Input.triggerFire();
+      }, { passive: false });
+
+      canvas.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        if (e.touches.length === 0) return;
+        const t = e.touches[0];
+        const { nx, ny } = getNormPos(t.clientX, t.clientY);
+        const dx = nx - Input.lastPointerX;
+        const dy = ny - Input.lastPointerY;
+
+        if (!Input.gyroEnabled) {
+          Input.targetRoll = (nx - 0.5) * 2;
+          Input.targetPitch = (ny - 0.5) * 2;
+        }
+
+        // スワイプでスラッシュ検知
+        if (Math.hypot(dx, dy) > 0.04) {
+          Input.triggerSlash(dx * 25, dy * 25);
+        }
+        Input.lastPointerX = nx;
+        Input.lastPointerY = ny;
+        Input.pointerX = nx;
+        Input.pointerY = ny;
+      }, { passive: false });
+
+      canvas.addEventListener('touchend', () => {
+        Input.pointerDown = false;
+      });
+    }
+
+    // ==================== 共通エフェクト（パーティクル＆画面揺れ） ====================
+    const FX = {
+      particles: [],
+      floatingTexts: [],
+      shakeTime: 0,
+      shakeIntensity: 0,
+
+      reset() {
+        this.particles = [];
+        this.floatingTexts = [];
+        this.shakeTime = 0;
+      },
+
+      spawnParticles(x, y, color, count = 14, speed = 260) {
+        for (let i = 0; i < count; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const spd = (0.3 + Math.random() * 0.7) * speed;
+          this.particles.push({
+            x, y,
+            vx: Math.cos(angle) * spd,
+            vy: Math.sin(angle) * spd,
+            life: 0.35 + Math.random() * 0.3,
+            maxLife: 0.65,
+            size: 2 + Math.random() * 4,
+            color
+          });
+        }
+      },
+
+      spawnText(x, y, text, color = '#00f3ff', size = 20) {
+        this.floatingTexts.push({
+          x, y, text, color, size,
+          life: 0.85,
+          maxLife: 0.85
+        });
+      },
+
+      shake(duration = 0.2, intensity = 10) {
+        this.shakeTime = duration;
+        this.shakeIntensity = intensity;
+      },
+
+      update(dt) {
+        if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - dt);
+
+        for (let i = this.particles.length - 1; i >= 0; i--) {
+          const p = this.particles[i];
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vx *= 0.95;
+          p.vy *= 0.95;
+          p.life -= dt;
+          if (p.life <= 0) this.particles.splice(i, 1);
+        }
+
+        for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+          const ft = this.floatingTexts[i];
+          ft.y -= 55 * dt;
+          ft.life -= dt;
+          if (ft.life <= 0) this.floatingTexts.splice(i, 1);
+        }
+      },
+
+      draw(ctx) {
+        for (const p of this.particles) {
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+          ctx.fillStyle = p.color;
+          ctx.shadowBlur = 10;
+          ctx.shadowColor = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        for (const ft of this.floatingTexts) {
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, ft.life / ft.maxLife);
+          ctx.font = `900 ${ft.size}px Orbitron, "Noto Sans JP", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillStyle = ft.color;
+          ctx.shadowBlur = 12;
+          ctx.shadowColor = ft.color;
+          ctx.fillText(ft.text, ft.x, ft.y);
+          ctx.restore();
+        }
+      }
+    };
+
+    // ==================== 3. ミニゲームエンジン群 ====================
+
+    // ---------------------------------------------------------
+    // ミニゲーム1: CYBER SABER (セイバー戦)
+    // スマホを振る/スワイプして飛んでくるエネルギー弾を弾き返す！
+    // ---------------------------------------------------------
+    const SaberGame = {
+      score: 0,
+      combo: 0,
+      maxCombo: 0,
+      lives: 5,
+      timeLeft: 45,
+      bolts: [],         // 飛んでくるエネルギー弾
+      slashes: [],       // 斬撃エフェクト
+      enemyX: 0,
+      enemyTargetX: 0,
+      enemyHitFlash: 0,
+      spawnTimer: 1.0,
+      saberAngle: -0.4,
+      saberSwingAnim: 0,
+
+      init() {
+        this.score = 0;
+        this.combo = 0;
+        this.maxCombo = 0;
+        this.lives = 5;
+        this.timeLeft = 45;
+        this.bolts = [];
+        this.slashes = [];
+        this.enemyX = 0;
+        this.enemyTargetX = 0;
+        this.enemyHitFlash = 0;
+        this.spawnTimer = 0.9;
+        this.saberSwingAnim = 0;
+
+        Input.onSlashCallback = (vx, vy) => this.performSlash(vx, vy);
+        Input.onFireCallback = () => this.performSlash(1, -1); // タップでも斬れるようにして操作性向上
+      },
+
+      performSlash(vx, vy) {
+        SoundFX.playSlash();
+        this.saberSwingAnim = 0.22;
+        const angle = Math.atan2(vy, vx);
+        this.slashes.push({
+          angle,
+          life: 0.22,
+          maxLife: 0.22,
+          x: canvas.width * (0.5 + Input.roll * 0.25),
+          y: canvas.height * 0.62
+        });
+
+        // 弾き返し判定（zが 0.60 ～ 1.12 のヒットゾーンにある弾を跳ね返す）
+        let deflectedAny = false;
+        for (const b of this.bolts) {
+          if (b.state !== 'incoming') continue;
+          if (b.z >= 0.60 && b.z <= 1.12) {
+            b.state = 'reflected';
+            const isPerfect = b.z >= 0.78 && b.z <= 0.98;
+            this.combo++;
+            this.maxCombo = Math.max(this.maxCombo, this.combo);
+            const pts = (isPerfect ? 200 : 120) + this.combo * 20;
+            this.score += pts;
+            deflectedAny = true;
+
+            const screenPos = this.projectBolt(b);
+            FX.spawnParticles(screenPos.x, screenPos.y, isPerfect ? '#ffd700' : '#00f3ff', 18, 340);
+            FX.spawnText(screenPos.x, screenPos.y - 20, isPerfect ? `PERFECT! +${pts}` : `DEFLECT! +${pts}`, isPerfect ? '#ffd700' : '#00f3ff', isPerfect ? 22 : 18);
+            SoundFX.playDeflect(this.combo);
+            Remote.sendVibrate(isPerfect ? [30, 20, 40] : 30);
+            FX.shake(0.12, 6);
+          }
+        }
+        if (deflectedAny) updateHUD(this.score, this.lives, this.timeLeft);
+      },
+
+      projectBolt(b) {
+        const cx = canvas.width * 0.5;
+        const cy = canvas.height * 0.34;
+        const scale = 0.2 + b.z * 1.1;
+        return {
+          x: cx + b.laneX * canvas.width * 0.32 * scale,
+          y: cy + b.z * canvas.height * 0.45 + b.laneY * canvas.height * 0.12 * scale,
+          r: 8 + b.z * 26
+        };
+      },
+
+      update(dt) {
+        this.timeLeft -= dt;
+        if (this.timeLeft <= 0 || this.lives <= 0) {
+          endGame(this.score, this.maxCombo);
+          return;
+        }
+
+        if (this.saberSwingAnim > 0) this.saberSwingAnim -= dt;
+        if (this.enemyHitFlash > 0) this.enemyHitFlash -= dt;
+
+        // 敵ドロイドの移動
+        this.enemyX += (this.enemyTargetX - this.enemyX) * Math.min(1, dt * 3);
+        if (Math.abs(this.enemyTargetX - this.enemyX) < 0.05) {
+          this.enemyTargetX = (Math.random() - 0.5) * 1.2;
+        }
+
+        // エネルギー弾の発射間隔（時間経過で少しずつ速くなる）
+        this.spawnTimer -= dt;
+        if (this.spawnTimer <= 0) {
+          const difficulty = 1 + (45 - this.timeLeft) / 45;
+          this.bolts.push({
+            laneX: this.enemyX * 0.7 + (Math.random() - 0.5) * 0.5,
+            laneY: (Math.random() - 0.5) * 0.6,
+            z: 0.05,
+            speed: 0.58 + Math.random() * 0.25 * difficulty,
+            state: 'incoming' // 'incoming' | 'reflected'
+          });
+          this.spawnTimer = Math.max(0.42, 1.15 - (45 - this.timeLeft) * 0.015);
+        }
+
+        // 弾の更新
+        for (let i = this.bolts.length - 1; i >= 0; i--) {
+          const b = this.bolts[i];
+          if (b.state === 'incoming') {
+            b.z += b.speed * dt;
+            if (b.z > 1.15) {
+              // 被弾！
+              this.bolts.splice(i, 1);
+              this.lives--;
+              this.combo = 0;
+              SoundFX.playDamage();
+              Remote.sendVibrate([80, 40, 80]);
+              FX.shake(0.25, 14);
+              FX.spawnText(canvas.width * 0.5, canvas.height * 0.72, 'DAMAGE!', '#ff0055', 26);
+            }
+          } else {
+            // 跳ね返された弾は敵に向かって高速飛翔
+            b.z -= 2.2 * dt;
+            b.laneX += (this.enemyX - b.laneX) * dt * 5;
+            if (b.z <= 0.05) {
+              this.bolts.splice(i, 1);
+              this.enemyHitFlash = 0.2;
+              const ex = canvas.width * (0.5 + this.enemyX * 0.25);
+              const ey = canvas.height * 0.30;
+              FX.spawnParticles(ex, ey, '#ff007f', 12, 220);
+            }
+          }
+        }
+
+        for (let i = this.slashes.length - 1; i >= 0; i--) {
+          this.slashes[i].life -= dt;
+          if (this.slashes[i].life <= 0) this.slashes.splice(i, 1);
+        }
+
+        updateHUD(this.score, this.lives, this.timeLeft);
+      },
+
+      draw(ctx) {
+        const w = canvas.width;
+        const h = canvas.height;
+
+        // サイバーアリーナ背景（パースライン）
+        ctx.save();
+        ctx.strokeStyle = 'rgba(0, 243, 255, 0.14)';
+        ctx.lineWidth = 1.5;
+        const vpX = w * 0.5;
+        const vpY = h * 0.30;
+        for (let i = -5; i <= 5; i++) {
+          ctx.beginPath();
+          ctx.moveTo(vpX, vpY);
+          ctx.lineTo(vpX + i * w * 0.22, h);
+          ctx.stroke();
+        }
+        // ヒットゾーン（タイミングの目安ライン）
+        ctx.strokeStyle = 'rgba(0, 243, 255, 0.45)';
+        ctx.setLineDash([8, 8]);
+        ctx.beginPath();
+        ctx.arc(w * 0.5, h * 0.72, Math.min(w, h) * 0.24, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+
+        // 敵コンバットドロイドの描画
+        const ex = w * (0.5 + this.enemyX * 0.25);
+        const ey = h * 0.28 + Math.sin(performance.now() * 0.005) * 8;
+        ctx.save();
+        ctx.translate(ex, ey);
+        ctx.fillStyle = this.enemyHitFlash > 0 ? '#ffffff' : '#1e293b';
+        ctx.strokeStyle = this.enemyHitFlash > 0 ? '#00f3ff' : '#ff007f';
+        ctx.lineWidth = 3;
+        ctx.shadowBlur = 18;
+        ctx.shadowColor = '#ff007f';
+        // 外殻
+        ctx.beginPath();
+        ctx.arc(0, 0, 30, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        // コアアイ
+        ctx.fillStyle = '#ff007f';
+        ctx.beginPath();
+        ctx.arc(0, 0, 10, 0, Math.PI * 2);
+        ctx.fill();
+        // 左右のウイング
+        ctx.beginPath();
+        ctx.moveTo(-48, -10); ctx.lineTo(-30, 0); ctx.lineTo(-48, 12);
+        ctx.moveTo(48, -10); ctx.lineTo(30, 0); ctx.lineTo(48, 12);
+        ctx.stroke();
+        ctx.restore();
+
+        // エネルギー弾の描画（奥から手前へソート）
+        const sortedBolts = [...this.bolts].sort((a, b) => a.z - b.z);
+        for (const b of sortedBolts) {
+          const pos = this.projectBolt(b);
+          const inZone = b.state === 'incoming' && b.z >= 0.65 && b.z <= 1.05;
+          const color = b.state === 'reflected' ? '#00f3ff' : (inZone ? '#ffd700' : '#ff007f');
+
+          ctx.save();
+          ctx.shadowBlur = 20;
+          ctx.shadowColor = color;
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y, pos.r, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 中心の白い輝き
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y, pos.r * 0.45, 0, Math.PI * 2);
+          ctx.fill();
+
+          // ヒットゾーン到達時のタイミングリング
+          if (inZone) {
+            ctx.strokeStyle = '#ffd700';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, pos.r * 1.55, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // 斬撃エフェクトの描画
+        for (const s of this.slashes) {
+          const alpha = s.life / s.maxLife;
+          ctx.save();
+          ctx.translate(s.x, s.y);
+          ctx.rotate(s.angle);
+          ctx.globalAlpha = alpha;
+          ctx.strokeStyle = '#00f3ff';
+          ctx.lineWidth = 14 * alpha;
+          ctx.lineCap = 'round';
+          ctx.shadowBlur = 24;
+          ctx.shadowColor = '#00f3ff';
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.min(w, h) * 0.28, -0.9, 0.9);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // プレイヤーのエネルギーセイバー描画（傾きに応じて揺れる）
+        ctx.save();
+        const saberBaseX = w * (0.5 + Input.roll * 0.22);
+        const saberBaseY = h * 0.96;
+        const swingOffset = this.saberSwingAnim > 0 ? Math.sin(this.saberSwingAnim * 28) * 1.3 : 0;
+        const angle = Input.roll * 0.65 + swingOffset;
+
+        ctx.translate(saberBaseX, saberBaseY);
+        ctx.rotate(angle);
+
+        // 光刃
+        const bladeLen = Math.min(w, h) * 0.34;
+        ctx.shadowBlur = 25;
+        ctx.shadowColor = '#00f3ff';
+        ctx.strokeStyle = '#00f3ff';
+        ctx.lineWidth = 14;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, -35);
+        ctx.lineTo(0, -35 - bladeLen);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(0, -35);
+        ctx.lineTo(0, -35 - bladeLen);
+        ctx.stroke();
+
+        // グリップ（柄）
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(-7, -38, 14, 48);
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(-9, -40, 18, 8);
+        ctx.restore();
+
+        // コンボ表示
+        if (this.combo >= 2) {
+          ctx.save();
+          ctx.font = '900 24px Orbitron, sans-serif';
+          ctx.fillStyle = '#ffd700';
+          ctx.textAlign = 'center';
+          ctx.shadowBlur = 12;
+          ctx.shadowColor = '#ffd700';
+          ctx.fillText(`${this.combo} COMBO!`, w * 0.5, h * 0.14);
+          ctx.restore();
+        }
+      }
+    };
+
+    // ---------------------------------------------------------
+    // ミニゲーム2: GYRO SHOOTER (ジャイロ・シューティング)
+    // スマホを傾けて照準を合わせ、タップで敵ドローンを撃墜！
+    // ---------------------------------------------------------
+    const ShooterGame = {
+      score: 0,
+      combo: 0,
+      maxCombo: 0,
+      lives: 5,
+      timeLeft: 45,
+      enemies: [],
+      lasers: [],
+      stars: [],
+      spawnTimer: 0.6,
+      aimX: 0.5,
+      aimY: 0.5,
+
+      init() {
+        this.score = 0;
+        this.combo = 0;
+        this.maxCombo = 0;
+        this.lives = 5;
+        this.timeLeft = 45;
+        this.enemies = [];
+        this.lasers = [];
+        this.spawnTimer = 0.5;
+        this.stars = Array.from({ length: 60 }, () => ({
+          x: (Math.random() - 0.5) * 2,
+          y: (Math.random() - 0.5) * 2,
+          z: Math.random()
+        }));
+
+        Input.onFireCallback = () => this.fireLaser();
+        Input.onSlashCallback = () => this.fireLaser();
+      },
+
+      fireLaser() {
+        SoundFX.playLaser();
+        const tx = this.aimX * canvas.width;
+        const ty = this.aimY * canvas.height;
+
+        // 左右のコックピット砲台からレーザー発射
+        this.lasers.push({ x1: canvas.width * 0.12, y1: canvas.height, x2: tx, y2: ty, life: 0.14 });
+        this.lasers.push({ x1: canvas.width * 0.88, y1: canvas.height, x2: tx, y2: ty, life: 0.14 });
+
+        // 命中判定
+        let hit = false;
+        for (let i = this.enemies.length - 1; i >= 0; i--) {
+          const e = this.enemies[i];
+          const pos = this.projectEnemy(e);
+          const dist = Math.hypot(pos.x - tx, pos.y - ty);
+          if (dist < pos.r + 34) {
+            hit = true;
+            e.hp--;
+            if (e.hp <= 0) {
+              this.enemies.splice(i, 1);
+              this.combo++;
+              this.maxCombo = Math.max(this.maxCombo, this.combo);
+              const pts = (e.type === 'gold' ? 300 : 150) + this.combo * 15;
+              this.score += pts;
+              SoundFX.playExplosion();
+              Remote.sendVibrate(35);
+              FX.spawnParticles(pos.x, pos.y, e.color, 20, 320);
+              FX.spawnText(pos.x, pos.y - 16, `+${pts}`, e.color, 20);
+              FX.shake(0.1, 5);
+            }
+            break;
+          }
+        }
+        if (!hit) {
+          FX.spawnParticles(tx, ty, '#ff007f', 5, 120);
+        }
+        updateHUD(this.score, this.lives, this.timeLeft);
+      },
+
+      projectEnemy(e) {
+        const w = canvas.width;
+        const h = canvas.height;
+        const scale = 0.25 + e.z * 0.95;
+        return {
+          x: w * 0.5 + e.x * w * 0.42 * scale,
+          y: h * 0.46 + e.y * h * 0.36 * scale,
+          r: 14 + e.z * 28
+        };
+      },
+
+      update(dt) {
+        this.timeLeft -= dt;
+        if (this.timeLeft <= 0 || this.lives <= 0) {
+          endGame(this.score, this.maxCombo);
+          return;
+        }
+
+        // ジャイロ（またはマウス位置）を照準座標(0.06..0.94)に変換
+        this.aimX = Math.max(0.06, Math.min(0.94, 0.5 + Input.roll * 0.48));
+        this.aimY = Math.max(0.08, Math.min(0.90, 0.5 + Input.pitch * 0.44));
+
+        // 星空ワープ
+        for (const s of this.stars) {
+          s.z -= dt * 0.45;
+          if (s.z <= 0.02) {
+            s.x = (Math.random() - 0.5) * 2;
+            s.y = (Math.random() - 0.5) * 2;
+            s.z = 1;
+          }
+        }
+
+        // 敵スポーン
+        this.spawnTimer -= dt;
+        if (this.spawnTimer <= 0 && this.enemies.length < 7) {
+          const isGold = Math.random() < 0.2;
+          this.enemies.push({
+            x: (Math.random() - 0.5) * 1.7,
+            y: (Math.random() - 0.5) * 1.4,
+            vx: (Math.random() - 0.5) * 0.55,
+            vy: (Math.random() - 0.5) * 0.45,
+            z: 0.05,
+            speed: isGold ? 0.28 : (0.18 + Math.random() * 0.14),
+            hp: 1,
+            type: isGold ? 'gold' : 'normal',
+            color: isGold ? '#ffd700' : '#ff007f'
+          });
+          this.spawnTimer = Math.max(0.45, 1.05 - (45 - this.timeLeft) * 0.012);
+        }
+
+        // 敵更新
+        for (let i = this.enemies.length - 1; i >= 0; i--) {
+          const e = this.enemies[i];
+          e.z += e.speed * dt;
+          e.x += e.vx * dt;
+          e.y += e.vy * dt;
+          if (Math.abs(e.x) > 0.95) e.vx *= -1;
+          if (Math.abs(e.y) > 0.85) e.vy *= -1;
+
+          // 手前まで迫りすぎると自機に衝突
+          if (e.z >= 1.1) {
+            this.enemies.splice(i, 1);
+            this.lives--;
+            this.combo = 0;
+            SoundFX.playDamage();
+            Remote.sendVibrate([80, 40, 80]);
+            FX.shake(0.25, 14);
+            FX.spawnText(canvas.width * 0.5, canvas.height * 0.5, 'WARNING! HIT!', '#ff0055', 26);
+          }
+        }
+
+        for (let i = this.lasers.length - 1; i >= 0; i--) {
+          this.lasers[i].life -= dt;
+          if (this.lasers[i].life <= 0) this.lasers.splice(i, 1);
+        }
+
+        updateHUD(this.score, this.lives, this.timeLeft);
+      },
+
+      draw(ctx) {
+        const w = canvas.width;
+        const h = canvas.height;
+
+        // 宇宙背景の星
+        ctx.fillStyle = '#94a3b8';
+        for (const s of this.stars) {
+          const px = w * 0.5 + (s.x / s.z) * w * 0.4;
+          const py = h * 0.5 + (s.y / s.z) * h * 0.4;
+          const size = Math.max(1, (1 - s.z) * 3);
+          ctx.fillRect(px, py, size, size);
+        }
+
+        // 敵ドローン描画
+        const sorted = [...this.enemies].sort((a, b) => a.z - b.z);
+        for (const e of sorted) {
+          const pos = this.projectEnemy(e);
+          const danger = e.z > 0.78;
+
+          ctx.save();
+          ctx.translate(pos.x, pos.y);
+          ctx.strokeStyle = danger ? '#ff3333' : e.color;
+          ctx.fillStyle = '#0f172a';
+          ctx.lineWidth = 3;
+          ctx.shadowBlur = 16;
+          ctx.shadowColor = e.color;
+
+          // 六角形ドローン
+          ctx.beginPath();
+          for (let k = 0; k < 6; k++) {
+            const ang = (Math.PI / 3) * k + performance.now() * 0.002;
+            const px = Math.cos(ang) * pos.r;
+            const py = Math.sin(ang) * pos.r;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // 内部コア
+          ctx.fillStyle = e.color;
+          ctx.beginPath();
+          ctx.arc(0, 0, pos.r * 0.35, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 接近警告リング
+          if (danger) {
+            ctx.strokeStyle = '#ff0033';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(0, 0, pos.r * 1.35, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // レーザービーム描画
+        for (const l of this.lasers) {
+          ctx.save();
+          ctx.strokeStyle = '#00f3ff';
+          ctx.lineWidth = 5;
+          ctx.shadowBlur = 18;
+          ctx.shadowColor = '#00f3ff';
+          ctx.beginPath();
+          ctx.moveTo(l.x1, l.y1);
+          ctx.lineTo(l.x2, l.y2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 照準レティクル（ターゲットロック検知付き）
+        const ax = this.aimX * w;
+        const ay = this.aimY * h;
+        let locked = false;
+        for (const e of this.enemies) {
+          const pos = this.projectEnemy(e);
+          if (Math.hypot(pos.x - ax, pos.y - ay) < pos.r + 34) {
+            locked = true;
+            break;
+          }
+        }
+
+        ctx.save();
+        ctx.translate(ax, ay);
+        const reticleColor = locked ? '#ffd700' : '#00f3ff';
+        ctx.strokeStyle = reticleColor;
+        ctx.lineWidth = locked ? 3 : 2;
+        ctx.shadowBlur = 14;
+        ctx.shadowColor = reticleColor;
+
+        const r = locked ? 26 : 32;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // 十字線
+        ctx.beginPath();
+        ctx.moveTo(-r - 10, 0); ctx.lineTo(-r + 6, 0);
+        ctx.moveTo(r - 6, 0); ctx.lineTo(r + 10, 0);
+        ctx.moveTo(0, -r - 10); ctx.lineTo(0, -r + 6);
+        ctx.moveTo(0, r - 6); ctx.lineTo(0, r + 10);
+        ctx.stroke();
+
+        if (locked) {
+          ctx.font = 'bold 11px Orbitron, sans-serif';
+          ctx.fillStyle = '#ffd700';
+          ctx.textAlign = 'center';
+          ctx.fillText('LOCK ON', 0, -r - 14);
+        }
+        ctx.restore();
+      }
+    };
+
+    // ---------------------------------------------------------
+    // ミニゲーム3: HYPER FLIGHT (超音速フライト)
+    // スマホを傾けて機体を操縦し、リングをくぐり障害物を回避！
+    // ---------------------------------------------------------
+    const FlightGame = {
+      score: 0,
+      combo: 0,
+      maxCombo: 0,
+      lives: 5,
+      timeLeft: 45,
+      shipX: 0, // -1 .. 1
+      shipY: 0, // -1 .. 1
+      objects: [], // 'ring' | 'obstacle'
+      spawnTimer: 0.5,
+      tunnelOffset: 0,
+      speedMultiplier: 1.0,
+      boostFlash: 0,
+
+      init() {
+        this.score = 0;
+        this.combo = 0;
+        this.maxCombo = 0;
+        this.lives = 5;
+        this.timeLeft = 45;
+        this.shipX = 0;
+        this.shipY = 0;
+        this.objects = [];
+        this.spawnTimer = 0.4;
+        this.tunnelOffset = 0;
+        this.speedMultiplier = 1.0;
+        this.boostFlash = 0;
+
+        Input.onFireCallback = () => {
+          // アクションボタンまたはタップで一時ブースト
+          this.boostFlash = 0.25;
+          SoundFX.playRing(this.combo + 1);
+        };
+        Input.onSlashCallback = null;
+      },
+
+      update(dt) {
+        this.timeLeft -= dt;
+        if (this.timeLeft <= 0 || this.lives <= 0) {
+          endGame(this.score, this.maxCombo);
+          return;
+        }
+
+        // スマホの傾きを機体位置に反映
+        this.shipX = Math.max(-0.85, Math.min(0.85, Input.roll * 0.95));
+        this.shipY = Math.max(-0.75, Math.min(0.75, Input.pitch * 0.85));
+
+        const currentSpeed = (0.75 + this.combo * 0.03) * (this.boostFlash > 0 ? 1.4 : 1.0);
+        if (this.boostFlash > 0) this.boostFlash -= dt;
+
+        this.tunnelOffset = (this.tunnelOffset + dt * currentSpeed * 2.5) % 1;
+        this.score += Math.floor(dt * 30 * currentSpeed);
+
+        // リングと障害物の生成
+        this.spawnTimer -= dt;
+        if (this.spawnTimer <= 0) {
+          const isRing = Math.random() < 0.58;
+          this.objects.push({
+            type: isRing ? 'ring' : 'obstacle',
+            x: (Math.random() - 0.5) * 1.45,
+            y: (Math.random() - 0.5) * 1.25,
+            z: 0.04,
+            passed: false
+          });
+          this.spawnTimer = Math.max(0.32, 0.72 - (45 - this.timeLeft) * 0.008);
+        }
+
+        // オブジェクトの移動と衝突判定
+        for (let i = this.objects.length - 1; i >= 0; i--) {
+          const obj = this.objects[i];
+          obj.z += currentSpeed * dt;
+
+          // 機体の奥行き位置 (z = 0.86付近) での判定
+          if (!obj.passed && obj.z >= 0.86) {
+            obj.passed = true;
+            const dist = Math.hypot(obj.x - this.shipX, obj.y - this.shipY);
+            const sx = canvas.width * (0.5 + this.shipX * 0.42);
+            const sy = canvas.height * (0.52 + this.shipY * 0.36);
+
+            if (obj.type === 'ring') {
+              if (dist < 0.34) {
+                this.combo++;
+                this.maxCombo = Math.max(this.maxCombo, this.combo);
+                const pts = 200 + this.combo * 30;
+                this.score += pts;
+                this.boostFlash = 0.2;
+                SoundFX.playRing(this.combo);
+                Remote.sendVibrate(25);
+                FX.spawnParticles(sx, sy, '#ffd700', 16, 280);
+                FX.spawnText(sx, sy - 30, `RING! +${pts}`, '#ffd700', 20);
+              } else {
+                this.combo = 0;
+              }
+            } else {
+              // 障害物（赤いキューブ）
+              if (dist < 0.25) {
+                this.lives--;
+                this.combo = 0;
+                SoundFX.playDamage();
+                Remote.sendVibrate([90, 40, 90]);
+                FX.shake(0.25, 14);
+                FX.spawnParticles(sx, sy, '#ff0055', 22, 320);
+                FX.spawnText(sx, sy - 30, 'CRASH!', '#ff0055', 24);
+              }
+            }
+          }
+
+          if (obj.z > 1.25) {
+            this.objects.splice(i, 1);
+          }
+        }
+
+        updateHUD(this.score, this.lives, this.timeLeft);
+      },
+
+      draw(ctx) {
+        const w = canvas.width;
+        const h = canvas.height;
+        const cx = w * 0.5 - this.shipX * w * 0.08;
+        const cy = h * 0.45 - this.shipY * h * 0.08;
+
+        // サイバートンネルの描画
+        ctx.save();
+        ctx.strokeStyle = this.boostFlash > 0 ? 'rgba(255, 215, 0, 0.35)' : 'rgba(0, 243, 255, 0.22)';
+        ctx.lineWidth = 2;
+        for (let i = 0; i < 8; i++) {
+          const z = ((i / 8) + this.tunnelOffset / 8) % 1;
+          const radius = Math.pow(z, 1.8) * Math.max(w, h) * 0.85;
+          ctx.beginPath();
+          ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // オブジェクトを奥から手前へ描画
+        const sorted = [...this.objects].sort((a, b) => a.z - b.z);
+        for (const obj of sorted) {
+          const scale = Math.pow(obj.z, 1.5);
+          const ox = cx + obj.x * w * 0.46 * scale;
+          const oy = cy + obj.y * h * 0.40 * scale;
+
+          ctx.save();
+          ctx.translate(ox, oy);
+          if (obj.type === 'ring') {
+            const r = Math.max(6, 75 * scale);
+            ctx.strokeStyle = obj.passed ? '#00f3ff' : '#ffd700';
+            ctx.lineWidth = Math.max(2, 7 * scale);
+            ctx.shadowBlur = 18;
+            ctx.shadowColor = '#ffd700';
+            ctx.beginPath();
+            ctx.arc(0, 0, r, 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            const s = Math.max(8, 62 * scale);
+            ctx.fillStyle = 'rgba(255, 0, 85, 0.35)';
+            ctx.strokeStyle = '#ff0055';
+            ctx.lineWidth = Math.max(2, 4 * scale);
+            ctx.shadowBlur = 16;
+            ctx.shadowColor = '#ff0055';
+            ctx.fillRect(-s / 2, -s / 2, s, s);
+            ctx.strokeRect(-s / 2, -s / 2, s, s);
+            // Xマーク
+            ctx.beginPath();
+            ctx.moveTo(-s / 2, -s / 2); ctx.lineTo(s / 2, s / 2);
+            ctx.moveTo(s / 2, -s / 2); ctx.lineTo(-s / 2, s / 2);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // プレイヤー機体の描画（傾きに合わせてロール回転）
+        const sx = w * (0.5 + this.shipX * 0.38);
+        const sy = h * (0.58 + this.shipY * 0.28);
+
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate(this.shipX * 0.55);
+
+        // エンジンジェット炎
+        ctx.fillStyle = this.boostFlash > 0 ? '#ffd700' : '#00f3ff';
+        ctx.shadowBlur = 20;
+        ctx.shadowColor = '#00f3ff';
+        const flameLen = 18 + Math.random() * 14 + (this.boostFlash > 0 ? 18 : 0);
+        ctx.beginPath();
+        ctx.moveTo(-8, 12);
+        ctx.lineTo(0, 12 + flameLen);
+        ctx.lineTo(8, 12);
+        ctx.closePath();
+        ctx.fill();
+
+        // 機体本体（デルタ翼ファイター）
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#00f3ff';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, -26);
+        ctx.lineTo(28, 16);
+        ctx.lineTo(0, 8);
+        ctx.lineTo(-28, 16);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // コックピットキャノピー
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.ellipse(0, -4, 5, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    };
+
+    // ==================== ゲームループ & 画面遷移 ====================
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const GAMES = {
+      saber: {
+        engine: SaberGame,
+        title: 'CYBER SABER',
+        hint: 'スマホを振る / 画面スワイプで弾を斬り返せ！',
+        btnText: '⚔️ 斬る'
+      },
+      shooter: {
+        engine: ShooterGame,
+        title: 'GYRO SHOOTER',
+        hint: '傾けて照準を合わせ、タップで撃墜！',
+        btnText: '🔫 発射'
+      },
+      flight: {
+        engine: FlightGame,
+        title: 'HYPER FLIGHT',
+        hint: '上下左右に傾けてリングをくぐり障害物を回避！',
+        btnText: '🚀 ブースト'
+      }
+    };
+
+    function resizeCanvas() {
+      const container = document.getElementById('canvasContainer');
+      if (!container) return;
+      canvas.width = container.clientWidth;
+      canvas.height = container.clientHeight;
+    }
+
+    let bannerTimer = null;
+    function showInGameBanner(text) {
+      const el = document.getElementById('inGameBanner');
+      if (!el) return;
+      el.textContent = text;
+      el.classList.remove('hidden');
+      clearTimeout(bannerTimer);
+      bannerTimer = setTimeout(() => {
+        el.classList.add('hidden');
+      }, 2800);
+    }
+
+    let lastRemoteScoreSync = 0;
+    function updateHUD(score, lives, timeLeft) {
+      document.getElementById('hudScore').textContent = Math.floor(score);
+      document.getElementById('hudTimer').textContent = Math.max(0, timeLeft).toFixed(1);
+      document.getElementById('hudLives').textContent = '❤️'.repeat(Math.max(0, lives)) + '🖤'.repeat(Math.max(0, 5 - lives));
+      const now = performance.now();
+      if (Remote.role === 'host' && now - lastRemoteScoreSync > 250) {
+        lastRemoteScoreSync = now;
+        Remote.broadcastState(score);
+      }
+    }
+
+    function startGame(gameKey) {
+      SoundFX.init();
+      AppState.currentGame = gameKey;
+      AppState.currentScreen = 'game';
+
+      document.getElementById('menuScreen').classList.add('hidden');
+      document.getElementById('resultModal').classList.add('hidden');
+      document.getElementById('gameScreen').classList.remove('hidden');
+
+      resizeCanvas();
+      FX.reset();
+
+      const info = GAMES[gameKey];
+      document.getElementById('hudGameTitle').textContent = info.title;
+      document.getElementById('hudHintText').textContent = info.hint;
+      document.getElementById('actionBtn').textContent = info.btnText;
+
+      // このスマホ単体でセンサー操作している場合は、開始時の持ち方をニュートラルにする
+      if (Input.hasSensorData && !(Remote.role === 'host' && Remote.conn && Remote.conn.open)) {
+        Input.calibrate(true);
+      }
+      WakeLock.request();
+
+      info.engine.init();
+      updateHUD(0, 5, 45);
+      showInGameBanner(info.hint);
+      Remote.broadcastState(0);
+
+      if (AppState.animationId) cancelAnimationFrame(AppState.animationId);
+      AppState.lastTime = performance.now();
+      AppState.animationId = requestAnimationFrame(gameLoop);
+    }
+
+    function endGame(finalScore, maxCombo) {
+      AppState.currentScreen = 'result';
+      Remote.broadcastState(finalScore);
+      if (AppState.animationId) {
+        cancelAnimationFrame(AppState.animationId);
+        AppState.animationId = null;
+      }
+
+      const gameKey = AppState.currentGame;
+      const isNewRecord = saveHighScore(gameKey, Math.floor(finalScore));
+
+      // ランク判定
+      let rank = 'C';
+      if (finalScore >= 4500) rank = 'S';
+      else if (finalScore >= 2800) rank = 'A';
+      else if (finalScore >= 1400) rank = 'B';
+
+      document.getElementById('resultGameTitle').textContent = GAMES[gameKey].title;
+      document.getElementById('resultScore').textContent = Math.floor(finalScore);
+      document.getElementById('resultRank').textContent = rank;
+      document.getElementById('resultCombo').textContent = maxCombo;
+      document.getElementById('newRecordBadge').classList.toggle('hidden', !isNewRecord);
+      document.getElementById('resultModal').classList.remove('hidden');
+    }
+
+    function returnToMenu() {
+      AppState.currentScreen = 'menu';
+      AppState.currentGame = null;
+      Remote.broadcastState(0);
+      WakeLock.release();
+      if (AppState.animationId) {
+        cancelAnimationFrame(AppState.animationId);
+        AppState.animationId = null;
+      }
+      document.getElementById('gameScreen').classList.add('hidden');
+      document.getElementById('resultModal').classList.add('hidden');
+      document.getElementById('menuScreen').classList.remove('hidden');
+    }
+
+    function gameLoop(now) {
+      if (AppState.currentScreen !== 'game') return;
+      const dt = Math.min(0.05, (now - AppState.lastTime) / 1000);
+      AppState.lastTime = now;
+
+      Input.update(dt);
+      FX.update(dt);
+
+      const activeEngine = GAMES[AppState.currentGame].engine;
+      activeEngine.update(dt);
+
+      // update()内でゲーム終了した場合、描画と次フレーム予約を行わない
+      if (AppState.currentScreen !== 'game') return;
+
+      // 描画処理
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.save();
+      if (FX.shakeTime > 0) {
+        const dx = (Math.random() - 0.5) * FX.shakeIntensity * 2;
+        const dy = (Math.random() - 0.5) * FX.shakeIntensity * 2;
+        ctx.translate(dx, dy);
+      }
+
+      activeEngine.draw(ctx);
+      FX.draw(ctx);
+      ctx.restore();
+
+      AppState.animationId = requestAnimationFrame(gameLoop);
+    }
+
+    // ==================== 初期化イベント ====================
+    window.onload = function () {
+      loadHighScores();
+      setupCanvasInput(canvas);
+      window.addEventListener('resize', resizeCanvas);
+
+      // センサー有効化ボタン
+      document.getElementById('enableSensorBtn').addEventListener('click', () => {
+        SoundFX.init();
+        Input.requestMotionPermission();
+      });
+
+      // サウンドON/OFFボタン
+      document.getElementById('soundToggleBtn').addEventListener('click', () => {
+        AppState.soundEnabled = !AppState.soundEnabled;
+        document.getElementById('soundIcon').textContent = AppState.soundEnabled ? '🔊' : '🔇';
+        document.getElementById('soundLabel').textContent = AppState.soundEnabled ? 'サウンド ON' : 'サウンド OFF';
+        if (AppState.soundEnabled) SoundFX.init();
+      });
+
+      // HUDボタン類
+      document.getElementById('backToMenuBtn').addEventListener('click', returnToMenu);
+      document.getElementById('calibrateBtn').addEventListener('click', () => Input.calibrate());
+      document.getElementById('actionBtn').addEventListener('click', () => {
+        SoundFX.init();
+        if (AppState.currentGame === 'saber') Input.triggerSlash(1, -1);
+        else Input.triggerFire();
+      });
+
+      // リザルト画面ボタン
+      document.getElementById('retryBtn').addEventListener('click', () => startGame(AppState.currentGame));
+      document.getElementById('resultMenuBtn').addEventListener('click', returnToMenu);
+
+      // テレビ連携＆スマホリモコン画面のイベント設定
+      document.getElementById('hostTvBtn').addEventListener('click', () => {
+        SoundFX.init();
+        Remote.startTvHost();
+      });
+      document.getElementById('openControllerBtn').addEventListener('click', () => {
+        Remote.openControllerScreen();
+      });
+      document.getElementById('connectToTvBtn').addEventListener('click', () => {
+        Remote.connectAsController();
+      });
+      document.getElementById('exitControllerBtn').addEventListener('click', () => {
+        Remote.exitController();
+      });
+      document.getElementById('ctrlCalibrateBtn').addEventListener('click', () => {
+        Input.calibrate();
+        Remote.sendData({ type: 'calibrate' });
+        Remote.localVibrate(30);
+      });
+
+      // スマホリモコンの大型トリガーパッド（タップ＆スワイプ操作対応）
+      const pad = document.getElementById('ctrlTriggerPad');
+      let padStartX = 0, padStartY = 0;
+      pad.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        if (e.touches.length > 0) {
+          padStartX = e.touches[0].clientX;
+          padStartY = e.touches[0].clientY;
+        }
+        Input.triggerFire();
+      }, { passive: false });
+      pad.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        if (e.touches.length > 0) {
+          const dx = e.touches[0].clientX - padStartX;
+          const dy = e.touches[0].clientY - padStartY;
+          if (Math.hypot(dx, dy) > 35) {
+            Input.triggerSlash(dx, dy);
+            padStartX = e.touches[0].clientX;
+            padStartY = e.touches[0].clientY;
+          }
+        }
+      }, { passive: false });
+      pad.addEventListener('mousedown', () => Input.triggerFire());
+
+      // PCキーボード操作（スペース / Enter でアクション、R で傾きリセット、Esc でメニュー）
+      window.addEventListener('keydown', (e) => {
+        if (AppState.currentScreen !== 'game') return;
+        if (e.code === 'Space' || e.code === 'Enter') {
+          e.preventDefault();
+          if (e.repeat) return;
+          SoundFX.init();
+          if (AppState.currentGame === 'saber') Input.triggerSlash(1, -1);
+          else Input.triggerFire();
+        } else if (e.code === 'KeyR') {
+          Input.calibrate();
+        } else if (e.code === 'Escape') {
+          returnToMenu();
+        }
+      });
+
+      // QRコードから開いた場合（?join=1234）はコード入力済みのリモコン画面を表示
+      const joinCode = new URLSearchParams(location.search).get('join');
+      if (joinCode && /^\d{4}$/.test(joinCode)) {
+        Remote.openControllerScreen();
+        document.getElementById('roomCodeInput').value = joinCode;
+      }
+
+      if (!window.isSecureContext) {
+        document.getElementById('sensorStatusText').textContent = 'タッチ / マウス操作モード（センサーはHTTPSで有効）';
+      }
+    };
+  </script>
+</body>
+</html>
